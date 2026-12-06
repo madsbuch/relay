@@ -4052,7 +4052,7 @@ viewSignalSettings model =
                             , p [ class "person-sub wrap" ]
                                 [ text "In Signal: Settings → Linked devices → Link a new device. Signal scans with the camera, so show this code on another screen: share it to your computer or a tablet and scan it there. When Signal asks about transferring history, choose not to: Relay can't import it yet, and only sees messages from now on." ]
                             , p [ class "person-sub wrap" ]
-                                [ text "Relay stays awake while you scan (see the notification). A code lasts a few minutes, then a new one appears here: if Signal says the code isn't valid, share the new one." ]
+                                [ text "Relay stays awake while you scan (see the notification). Each code works for about 90 seconds, then a new one appears here: share it and scan right away, and if Signal says the code isn't valid, share the new one." ]
                             , img [ class "signal-qr", src qr, alt "Signal link code" ] []
                             , div [ class "topbar-row" ]
                                 [ button [ class "link-btn", onClick SignalCancelLink ] [ text "Cancel" ]

@@ -150,9 +150,10 @@ fn set_status(app: &AppHandle, status: &Arc<Mutex<SignalStatus>>, f: impl FnOnce
     notify_ui(app);
 }
 
-/// Link codes shown in a row before giving up: each lasts until Signal's server closes
-/// its connection (a few minutes), so this is roughly how long the code stays on screen.
-const MAX_LINK_CODES: u32 = 6;
+/// Link codes shown in a row before giving up. Signal's server closes an unscanned code
+/// after about 90 seconds (measured: `signal_link_code_lifetime`), so ten is about 15
+/// minutes of codes, as long as the keep-awake service runs.
+const MAX_LINK_CODES: u32 = 10;
 
 /// The link code's connection closed with no scan: the code expired (or the network
 /// dropped). Anything else (a refused link, a network error at the start) is a real error.
@@ -334,7 +335,7 @@ impl Worker {
                     *s = SignalStatus {
                         state: "error".into(),
                         error: Some(if code_expired(&e) {
-                            "The link code expired before Signal scanned it. Try again, and scan within a few minutes.".into()
+                            "No code was scanned in time. Try again: each code works for about 90 seconds, and a new one appears on its own.".into()
                         } else {
                             format!("Linking failed: {e}")
                         }),
