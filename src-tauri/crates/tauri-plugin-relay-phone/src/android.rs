@@ -57,14 +57,48 @@ impl<R: Runtime> RelayPhone<R> {
     pub async fn sms_thread(
         &self,
         phones: Vec<String>,
+        thread_id: Option<i64>,
         before: Option<i64>,
         limit: u32,
     ) -> crate::Result<SmsThread> {
         self.call(
             "smsThread",
-            json!({ "phones": phones, "before": before, "limit": limit }),
+            json!({ "phones": phones, "threadId": thread_id, "before": before, "limit": limit }),
         )
         .await
+    }
+
+    pub async fn conversations(&self, limit: u32) -> crate::Result<Vec<Conversation>> {
+        let resp: ConversationsResponse = self.call("conversations", json!({ "limit": limit })).await?;
+        Ok(resp.conversations)
+    }
+
+    pub async fn mark_read(&self, phones: Vec<String>, thread_id: Option<i64>) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("markRead", json!({ "phones": phones, "threadId": thread_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn send_sms(&self, to: &str, body: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("sendSms", json!({ "to": to, "body": body }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn request_default_sms(&self) -> crate::Result<PermissionStatus> {
+        self.call("requestDefaultSms", ()).await
+    }
+
+    pub async fn open_default_apps_settings(&self) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("openDefaultAppsSettings", ()).await?;
+        Ok(())
+    }
+
+    pub async fn take_launch_request(&self) -> crate::Result<Option<LaunchRequest>> {
+        let resp: LaunchRequestResponse = self.call("takeLaunchRequest", ()).await?;
+        Ok(resp.request)
     }
 
     pub async fn set_system_bars(&self, dark: bool, color: &str) -> crate::Result<()> {

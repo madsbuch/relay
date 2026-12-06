@@ -172,8 +172,24 @@ pub struct SmsMessageDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ConversationDto {
+    pub thread_id: i64,
+    pub address: String,
+    pub at: i64,
+    pub direction: String,
+    pub status: String,
+    pub snippet: String,
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchRequestDto {
+    pub address: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct SmsThreadDto {
-    pub lookup_key: String,
     /// Echoes the paging cursor so the UI knows whether to replace or prepend.
     pub before: Option<i64>,
     /// Oldest first.

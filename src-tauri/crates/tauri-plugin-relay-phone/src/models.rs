@@ -6,6 +6,14 @@ pub struct PermissionStatus {
     pub contacts: bool,
     pub sms: bool,
     pub calls: bool,
+    /// SEND_SMS and RECEIVE_SMS.
+    #[serde(default)]
+    pub can_send: bool,
+    #[serde(default)]
+    pub notifications: bool,
+    /// Relay is the phone's default SMS app.
+    #[serde(default)]
+    pub default_sms: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,4 +88,39 @@ pub struct SmsThread {
     pub messages: Vec<SmsMessage>,
     /// True when older messages exist before the first one returned.
     pub has_more: bool,
+}
+
+/// The latest message of one Android SMS conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub thread_id: i64,
+    pub address: String,
+    pub at: i64,
+    pub direction: String,
+    pub status: String,
+    pub snippet: String,
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationsResponse {
+    pub conversations: Vec<Conversation>,
+}
+
+/// A request from a notification or another app to open a conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchRequest {
+    pub address: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchRequestResponse {
+    #[serde(default)]
+    pub request: Option<LaunchRequest>,
 }

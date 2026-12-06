@@ -2,21 +2,30 @@ port module Ports exposing
     ( addCadencePreset
     , addTag
     , createReminder
+    , loadConversations
     , loadSmsThread
+    , markSmsRead
     , loadTimeline
     , logTouchpoint
     , onError
+    , onConversations
+    , onLaunchRequest
+    , onSmsChanged
+    , onSmsSent
     , onSmsThread
     , onSnapshot
     , onTimeline
     , openContact
     , openDialer
     , openEmail
+    , openDefaultAppsSettings
     , openSms
     , removeCadencePreset
     , removeTag
+    , requestDefaultSms
     , requestPermission
     , saveNote
+    , sendSms
     , setCheckin
     , setTheme
     , syncAndLoad
@@ -37,6 +46,21 @@ port loadTimeline : String -> Cmd msg
 
 
 port loadSmsThread : Encode.Value -> Cmd msg
+
+
+port loadConversations : () -> Cmd msg
+
+
+port markSmsRead : Encode.Value -> Cmd msg
+
+
+port sendSms : Encode.Value -> Cmd msg
+
+
+port requestDefaultSms : () -> Cmd msg
+
+
+port openDefaultAppsSettings : () -> Cmd msg
 
 
 port toggleStar : String -> Cmd msg
@@ -91,6 +115,18 @@ port onTimeline : (Encode.Value -> msg) -> Sub msg
 
 
 port onSmsThread : (Encode.Value -> msg) -> Sub msg
+
+
+port onConversations : (Encode.Value -> msg) -> Sub msg
+
+
+port onSmsChanged : (Encode.Value -> msg) -> Sub msg
+
+
+port onLaunchRequest : (Encode.Value -> msg) -> Sub msg
+
+
+port onSmsSent : (Encode.Value -> msg) -> Sub msg
 
 
 port onError : (String -> msg) -> Sub msg

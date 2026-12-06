@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -9,11 +10,18 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
     _api: PluginApi<R, C>,
 ) -> crate::Result<RelayPhone<R>> {
-    Ok(RelayPhone(app.clone()))
+    Ok(RelayPhone {
+        _app: app.clone(),
+        sent: Mutex::new(Vec::new()),
+    })
 }
 
-/// Desktop simulator: provides sample contacts and SMS/call history off Android.
-pub struct RelayPhone<R: Runtime>(#[allow(dead_code)] AppHandle<R>);
+/// Desktop simulator: provides sample contacts and SMS/call history off Android, and
+/// keeps texts "sent" during the session so the composer can be tried out.
+pub struct RelayPhone<R: Runtime> {
+    _app: AppHandle<R>,
+    sent: Mutex<Vec<SmsMessage>>,
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -30,6 +38,9 @@ impl<R: Runtime> RelayPhone<R> {
             contacts: true,
             sms: true,
             calls: true,
+            can_send: true,
+            notifications: true,
+            default_sms: false,
         })
     }
 
@@ -159,18 +170,22 @@ impl<R: Runtime> RelayPhone<R> {
     pub async fn sms_thread(
         &self,
         phones: Vec<String>,
+        thread_id: Option<i64>,
         before: Option<i64>,
         limit: u32,
     ) -> crate::Result<SmsThread> {
         let now = now_ms();
         let joined = phones.join(" ");
-        let (address, script): (&str, &[SimSms]) = if joined.contains("88 12") {
-            ("+4520418812", FREJA_THREAD)
-        } else if joined.contains("42 90") {
-            ("+4531554290", CLARA_THREAD)
-        } else {
-            return Ok(SmsThread::default());
+        let (address, script): (&str, &[SimSms]) = match thread_id {
+            Some(1) => ("+4520418812", FREJA_THREAD),
+            Some(2) => ("+4531554290", CLARA_THREAD),
+            Some(3) => ("PostNord", POSTNORD_THREAD),
+            Some(_) => return Ok(SmsThread::default()),
+            None if joined.contains("88 12") || joined.contains("20418812") => ("+4520418812", FREJA_THREAD),
+            None if joined.contains("42 90") || joined.contains("31554290") => ("+4531554290", CLARA_THREAD),
+            None => ("", &[]),
         };
+        let suffixes: Vec<String> = phones.iter().filter_map(|p| sim_suffix(p)).collect();
 
         // Oldest first.
         let mut all: Vec<SmsMessage> = script
@@ -191,8 +206,70 @@ impl<R: Runtime> RelayPhone<R> {
                 read: true,
             })
             .collect();
+        let sent = self.sent.lock().map(|s| s.clone()).unwrap_or_default();
+        all.extend(sent.into_iter().filter(|m| {
+            sim_suffix(&m.address).is_some_and(|s| suffixes.contains(&s))
+                || (!address.is_empty() && sim_suffix(&m.address) == sim_suffix(address))
+        }));
         all.sort_by_key(|m| m.at);
         Ok(page_thread(all, before, limit))
+    }
+
+    pub async fn conversations(&self, _limit: u32) -> crate::Result<Vec<Conversation>> {
+        let now = now_ms();
+        let latest = |thread_id: i64, address: &str, script: &[SimSms], unread: i64| {
+            let last = script.iter().min_by_key(|m| m.minutes_ago).expect("sim thread");
+            Conversation {
+                thread_id,
+                address: address.into(),
+                at: now - last.minutes_ago * 60_000,
+                direction: if last.outgoing { "outgoing" } else { "incoming" }.into(),
+                status: if last.outgoing { "sent" } else { "received" }.into(),
+                snippet: last.body.into(),
+                unread,
+            }
+        };
+        let mut list = vec![
+            latest(1, "+4520418812", FREJA_THREAD, 0),
+            latest(2, "+4531554290", CLARA_THREAD, 0),
+            latest(3, "PostNord", POSTNORD_THREAD, 1),
+        ];
+        list.sort_by_key(|c| -c.at);
+        Ok(list)
+    }
+
+    pub async fn mark_read(&self, _phones: Vec<String>, _thread_id: Option<i64>) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn send_sms(&self, to: &str, body: &str) -> crate::Result<()> {
+        let mut sent = self
+            .sent
+            .lock()
+            .map_err(|_| crate::Error::Message("Simulator lock poisoned".into()))?;
+        let id = 10_000 + sent.len() as i64;
+        sent.push(SmsMessage {
+            id,
+            address: to.into(),
+            direction: "outgoing".into(),
+            status: "sent".into(),
+            at: now_ms(),
+            body: body.into(),
+            read: true,
+        });
+        Ok(())
+    }
+
+    pub async fn request_default_sms(&self) -> crate::Result<PermissionStatus> {
+        self.permissions().await
+    }
+
+    pub async fn open_default_apps_settings(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn take_launch_request(&self) -> crate::Result<Option<LaunchRequest>> {
+        Ok(None)
     }
 
     pub async fn set_system_bars(&self, _dark: bool, _color: &str) -> crate::Result<()> {
@@ -225,6 +302,11 @@ fn page_thread(mut all: Vec<SmsMessage>, before: Option<i64>, limit: u32) -> Sms
     let has_more = all.len() > limit;
     let messages = all.split_off(all.len().saturating_sub(limit));
     SmsThread { messages, has_more }
+}
+
+fn sim_suffix(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    (digits.len() >= 5).then(|| digits[digits.len().saturating_sub(7)..].to_string())
 }
 
 struct SimSms {
@@ -261,6 +343,11 @@ const FREJA_THREAD: &[SimSms] = &[
     sms(5 * HOUR, true, "See you tomorrow — I'll bring the phone with the new SMS reader 📱"),
     sms(4 * HOUR + 52, false, "Can't wait!"),
     SimSms { minutes_ago: 3, outgoing: true, failed: true, body: "Running 5 min late" },
+];
+
+const POSTNORD_THREAD: &[SimSms] = &[
+    sms(3 * DAY, false, "Your parcel is on its way. Track it: https://tracking.example/XK29384756"),
+    sms(50, false, "Your parcel is ready for pickup at Netto Nørrebrogade. Code: 4821"),
 ];
 
 const CLARA_THREAD: &[SimSms] = &[

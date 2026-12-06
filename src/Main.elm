@@ -38,6 +38,7 @@ type alias Flags =
 
 type Tab
     = MonitorTab
+    | MessagesTab
     | PeopleTab
 
 
@@ -52,6 +53,9 @@ type alias Permissions =
     { contacts : Bool
     , sms : Bool
     , calls : Bool
+    , canSend : Bool
+    , notifications : Bool
+    , defaultSms : Bool
     }
 
 
@@ -115,22 +119,45 @@ type alias SmsMessage =
     }
 
 
-{-| The in-app SMS reader for one person. Messages are kept oldest first.
+{-| Which texts a thread shows: everything with a person (across all their numbers),
+or one Android conversation, by thread id (0 when there are no messages yet) and address.
+-}
+type ThreadTarget
+    = PersonThread String
+    | ConversationThread Int String
+
+
+{-| The in-app SMS conversation. Messages are kept oldest first.
 -}
 type alias SmsThread =
-    { lookupKey : String
+    { target : ThreadTarget
     , messages : List SmsMessage
     , hasMore : Bool
     , loading : Bool
     , loadingOlder : Bool
+    , draft : String
+    , sending : Bool
     }
 
 
 type alias SmsThreadPage =
-    { lookupKey : String
+    { requestKey : String
     , before : Maybe Int
     , messages : List SmsMessage
     , hasMore : Bool
+    }
+
+
+{-| The latest text of one Android conversation, for the Messages tab.
+-}
+type alias Conversation =
+    { threadId : Int
+    , address : String
+    , atLocal : Int
+    , direction : String
+    , status : String
+    , snippet : String
+    , unread : Int
     }
 
 
@@ -138,6 +165,10 @@ type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
     , smsThread : Maybe SmsThread
+    , conversations : List Conversation
+    , conversationsLoaded : Bool
+    , newMessageTo : Maybe String
+    , pendingLaunch : Maybe ( String, String )
     , peopleFilter : PeopleFilter
     , search : String
     , themePref : String
@@ -162,7 +193,14 @@ type alias Model =
 
 emptySnapshot : Snapshot
 emptySnapshot =
-    { permissions = { contacts = False, sms = False, calls = False }
+    { permissions =
+        { contacts = False
+        , sms = False
+        , calls = False
+        , canSend = False
+        , notifications = False
+        , defaultSms = False
+        }
     , people = []
     , tags = []
     , reminders = []
@@ -175,6 +213,10 @@ init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
       , smsThread = Nothing
+      , conversations = []
+      , conversationsLoaded = False
+      , newMessageTo = Nothing
+      , pendingLaunch = Nothing
       , peopleFilter = FilterAll
       , search = ""
       , themePref = flags.themePref
@@ -205,10 +247,18 @@ init flags =
 
 permissionsDecoder : Decoder Permissions
 permissionsDecoder =
-    Decode.map3 Permissions
+    Decode.map6 Permissions
         (Decode.field "contacts" Decode.bool)
         (Decode.field "sms" Decode.bool)
         (Decode.field "calls" Decode.bool)
+        (optionalBool "canSend")
+        (optionalBool "notifications")
+        (optionalBool "defaultSms")
+
+
+optionalBool : String -> Decoder Bool
+optionalBool name =
+    Decode.oneOf [ Decode.field name Decode.bool, Decode.succeed False ]
 
 
 personDecoder : Decoder Person
@@ -286,10 +336,22 @@ smsMessageDecoder =
 smsThreadPageDecoder : Decoder SmsThreadPage
 smsThreadPageDecoder =
     Decode.map4 SmsThreadPage
-        (Decode.field "lookup_key" Decode.string)
+        (Decode.field "request_key" Decode.string)
         (Decode.field "before" (Decode.nullable Decode.int))
         (Decode.field "messages" (Decode.list smsMessageDecoder))
         (Decode.field "has_more" Decode.bool)
+
+
+conversationDecoder : Decoder Conversation
+conversationDecoder =
+    Decode.map7 Conversation
+        (Decode.field "thread_id" Decode.int)
+        (Decode.field "address" Decode.string)
+        (Decode.field "at_local" Decode.int)
+        (Decode.field "direction" Decode.string)
+        (Decode.field "status" Decode.string)
+        (Decode.field "snippet" Decode.string)
+        (Decode.field "unread" Decode.int)
 
 
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
@@ -339,16 +401,35 @@ type Msg
     | OpenNativeDialer String
     | OpenNativeEmail String
     | OpenSmsThread String
+    | OpenConversation Conversation
     | CloseSmsThread
     | LoadOlderSms
     | ReceivedSmsThread Encode.Value
+    | ReceivedConversations Encode.Value
+    | SmsChanged
+    | ReceivedLaunch Encode.Value
+    | SetSmsDraft String
+    | SendSms
+    | ReceivedSmsSent Encode.Value
+    | RequestDefaultSms
+    | OpenDefaultAppsSettings
+    | StartNewMessage
+    | SetNewMessageTo String
+    | CancelNewMessage
+    | StartThreadWith ThreadTarget
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing }, Cmd.none )
+            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, newMessageTo = Nothing }
+            , if tab == MessagesTab then
+                Ports.loadConversations ()
+
+              else
+                Cmd.none
+            )
 
         SetPeopleFilter f ->
             ( { model | peopleFilter = f }, Cmd.none )
@@ -422,20 +503,33 @@ update msg model =
                         reloadThreadCmd =
                             case model.smsThread of
                                 Just thread ->
-                                    requestSmsThread thread.lookupKey Nothing
+                                    requestSmsThread thread.target Nothing
 
                                 Nothing ->
                                     Cmd.none
+
+                        -- Also keeps the Messages unread badge current on resume.
+                        reloadConversationsCmd =
+                            Ports.loadConversations ()
+
+                        refreshed =
+                            { model
+                                | snapshot = snap
+                                , nowLocal = decodeNowLocal value model.nowLocal
+                                , loading = False
+                                , error = Nothing
+                                , noteDraft = updatedNote
+                            }
                     in
-                    ( { model
-                        | snapshot = snap
-                        , nowLocal = decodeNowLocal value model.nowLocal
-                        , loading = False
-                        , error = Nothing
-                        , noteDraft = updatedNote
-                      }
-                    , Cmd.batch [ reloadTimelineCmd, reloadThreadCmd ]
-                    )
+                    case model.pendingLaunch of
+                        Just ( address, body ) ->
+                            openLaunch address body { refreshed | pendingLaunch = Nothing }
+                                |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, reloadTimelineCmd ])
+
+                        Nothing ->
+                            ( refreshed
+                            , Cmd.batch [ reloadTimelineCmd, reloadThreadCmd, reloadConversationsCmd ]
+                            )
 
                 Err err ->
                     ( { model | loading = False, error = Just (Decode.errorToString err) }, Cmd.none )
@@ -462,7 +556,7 @@ update msg model =
             ( { model
                 | loading = False
                 , timelineLoading = False
-                , smsThread = Maybe.map (\t -> { t | loading = False, loadingOlder = False }) model.smsThread
+                , smsThread = Maybe.map (\t -> { t | loading = False, loadingOlder = False, sending = False }) model.smsThread
                 , error = Just err
               }
             , Cmd.none
@@ -627,22 +721,22 @@ update msg model =
             ( model, Ports.openDialer phone )
 
         OpenSmsThread key ->
-            ( { model
-                | selectedPersonKey = Just key
-                , smsThread =
-                    Just
-                        { lookupKey = key
-                        , messages = []
-                        , hasMore = False
-                        , loading = True
-                        , loadingOlder = False
-                        }
-              }
-            , requestSmsThread key Nothing
-            )
+            openThread (PersonThread key) "" model
+
+        OpenConversation convo ->
+            openThread (targetForAddress model.snapshot.people convo.threadId convo.address) "" model
+
+        StartThreadWith target ->
+            openThread target "" { model | newMessageTo = Nothing }
 
         CloseSmsThread ->
-            ( { model | smsThread = Nothing }, Cmd.none )
+            ( { model | smsThread = Nothing }
+            , if model.tab == MessagesTab then
+                Ports.loadConversations ()
+
+              else
+                Cmd.none
+            )
 
         LoadOlderSms ->
             case model.smsThread of
@@ -651,7 +745,7 @@ update msg model =
                         Just oldest ->
                             if thread.hasMore && not thread.loadingOlder then
                                 ( { model | smsThread = Just { thread | loadingOlder = True } }
-                                , requestSmsThread thread.lookupKey (Just oldest.at)
+                                , requestSmsThread thread.target (Just oldest.at)
                                 )
 
                             else
@@ -668,12 +762,20 @@ update msg model =
                 Ok page ->
                     case model.smsThread of
                         Just thread ->
-                            if thread.lookupKey == page.lookupKey then
+                            if threadKey thread.target == page.requestKey then
+                                let
+                                    hasUnread =
+                                        List.any (\m -> m.direction == "incoming" && not m.read) page.messages
+                                in
                                 ( { model
                                     | smsThread = Just (mergeSmsPage page thread)
                                     , nowLocal = decodeNowLocal value model.nowLocal
                                   }
-                                , Cmd.none
+                                , if hasUnread && page.before == Nothing then
+                                    Ports.markSmsRead (targetArgs thread.target)
+
+                                  else
+                                    Cmd.none
                                 )
 
                             else
@@ -690,6 +792,114 @@ update msg model =
                     , Cmd.none
                     )
 
+        ReceivedConversations value ->
+            case Decode.decodeValue (Decode.field "conversations" (Decode.list conversationDecoder)) value of
+                Ok list ->
+                    ( { model
+                        | conversations = list
+                        , conversationsLoaded = True
+                        , nowLocal = decodeNowLocal value model.nowLocal
+                      }
+                    , Cmd.none
+                    )
+
+                Err err ->
+                    ( { model | conversationsLoaded = True, error = Just (Decode.errorToString err) }, Cmd.none )
+
+        SmsChanged ->
+            ( model
+            , Cmd.batch
+                [ case model.smsThread of
+                    Just thread ->
+                        requestSmsThread thread.target Nothing
+
+                    Nothing ->
+                        Cmd.none
+                , Ports.loadConversations ()
+                ]
+            )
+
+        ReceivedLaunch value ->
+            case Decode.decodeValue launchDecoder value of
+                Ok ( address, body ) ->
+                    if List.isEmpty model.snapshot.people && model.loading then
+                        -- Wait for contacts so the number can be matched to a person.
+                        ( { model | pendingLaunch = Just ( address, body ) }, Cmd.none )
+
+                    else
+                        openLaunch address body model
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        SetSmsDraft txt ->
+            ( { model | smsThread = Maybe.map (\t -> { t | draft = txt }) model.smsThread }, Cmd.none )
+
+        SendSms ->
+            case model.smsThread of
+                Just thread ->
+                    let
+                        body =
+                            String.trim thread.draft
+                    in
+                    case replyAddress model thread of
+                        Just to ->
+                            if String.isEmpty body || thread.sending then
+                                ( model, Cmd.none )
+
+                            else
+                                ( { model | smsThread = Just { thread | sending = True } }
+                                , Ports.sendSms
+                                    (Encode.object
+                                        [ ( "requestKey", Encode.string (threadKey thread.target) )
+                                        , ( "to", Encode.string to )
+                                        , ( "body", Encode.string body )
+                                        ]
+                                    )
+                                )
+
+                        Nothing ->
+                            ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        ReceivedSmsSent value ->
+            case ( model.smsThread, Decode.decodeValue sentDecoder value ) of
+                ( Just thread, Ok ( key, result ) ) ->
+                    if threadKey thread.target /= key then
+                        ( model, Cmd.none )
+
+                    else
+                        case result of
+                            Ok () ->
+                                ( { model | smsThread = Just { thread | sending = False, draft = "" } }
+                                , requestSmsThread thread.target Nothing
+                                )
+
+                            Err message ->
+                                ( { model | smsThread = Just { thread | sending = False }, error = Just message }
+                                , Cmd.none
+                                )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        RequestDefaultSms ->
+            ( { model | loading = True }, Ports.requestDefaultSms () )
+
+        OpenDefaultAppsSettings ->
+            ( model, Ports.openDefaultAppsSettings () )
+
+        StartNewMessage ->
+            ( { model | newMessageTo = Just "" }, Cmd.none )
+
+        SetNewMessageTo txt ->
+            ( { model | newMessageTo = Just txt }, Cmd.none )
+
+        CancelNewMessage ->
+            ( { model | newMessageTo = Nothing }, Cmd.none )
+
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
 
@@ -704,6 +914,10 @@ subscriptions _ =
         [ Ports.onSnapshot ReceivedSnapshot
         , Ports.onTimeline ReceivedTimeline
         , Ports.onSmsThread ReceivedSmsThread
+        , Ports.onConversations ReceivedConversations
+        , Ports.onSmsChanged (\_ -> SmsChanged)
+        , Ports.onLaunchRequest ReceivedLaunch
+        , Ports.onSmsSent ReceivedSmsSent
         , Ports.onError ReceivedError
         ]
 
@@ -715,17 +929,17 @@ subscriptions _ =
 view : Model -> Html Msg
 view model =
     div [ class "shell" ]
-        [ case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
-            Just person ->
-                case model.smsThread of
-                    Just thread ->
-                        viewSmsThread model person thread
-
-                    Nothing ->
-                        viewPersonPage model person
+        [ case model.smsThread of
+            Just thread ->
+                viewSmsThread model thread
 
             Nothing ->
-                viewMainShell model
+                case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
+                    Just person ->
+                        viewPersonPage model person
+
+                    Nothing ->
+                        viewMainShell model
         , if model.showSettings then
             viewSettingsSheet model
 
@@ -794,6 +1008,9 @@ viewMainShell model =
             [ case model.tab of
                 MonitorTab ->
                     viewMonitor model
+
+                MessagesTab ->
+                    viewMessages model
 
                 PeopleTab ->
                     viewPeople model
@@ -1364,28 +1581,189 @@ viewTimelineEvent nowLocal lookupKey ev =
 -- SMS THREAD READER
 
 
-requestSmsThread : String -> Maybe Int -> Cmd msg
-requestSmsThread key before =
+threadKey : ThreadTarget -> String
+threadKey target =
+    case target of
+        PersonThread key ->
+            "p:" ++ key
+
+        ConversationThread threadId address ->
+            "t:" ++ String.fromInt threadId ++ ":" ++ address
+
+
+{-| Arguments naming a thread for the backend (get_sms_thread, mark_sms_read).
+-}
+targetArgs : ThreadTarget -> Encode.Value
+targetArgs target =
+    Encode.object (targetFields target)
+
+
+targetFields : ThreadTarget -> List ( String, Encode.Value )
+targetFields target =
+    case target of
+        PersonThread key ->
+            [ ( "lookupKey", Encode.string key )
+            , ( "threadId", Encode.null )
+            , ( "address", Encode.null )
+            ]
+
+        ConversationThread threadId address ->
+            [ ( "lookupKey", Encode.null )
+            , ( "threadId"
+              , if threadId > 0 then
+                    Encode.int threadId
+
+                else
+                    Encode.null
+              )
+            , ( "address", Encode.string address )
+            ]
+
+
+requestSmsThread : ThreadTarget -> Maybe Int -> Cmd msg
+requestSmsThread target before =
     Ports.loadSmsThread
         (Encode.object
-            [ ( "lookupKey", Encode.string key )
-            , ( "before"
-              , case before of
-                    Just at ->
-                        Encode.int at
+            (( "requestKey", Encode.string (threadKey target) )
+                :: ( "before"
+                   , case before of
+                        Just at ->
+                            Encode.int at
 
-                    Nothing ->
-                        Encode.null
-              )
-            ]
+                        Nothing ->
+                            Encode.null
+                   )
+                :: targetFields target
+            )
         )
 
 
-{-| Folds a page from the backend into the open thread. A page with a `before`
-cursor is an older page and is prepended; a page without one is the newest page
-(first open or a refresh) and replaces the recent messages while keeping any
-older pages that were already loaded.
+openThread : ThreadTarget -> String -> Model -> ( Model, Cmd Msg )
+openThread target draft model =
+    ( { model
+        | smsThread =
+            Just
+                { target = target
+                , messages = []
+                , hasMore = False
+                , loading = True
+                , loadingOlder = False
+                , draft = draft
+                , sending = False
+                }
+      }
+    , requestSmsThread target Nothing
+    )
+
+
+{-| A notification or another app asked to open the conversation with `address`.
 -}
+openLaunch : String -> String -> Model -> ( Model, Cmd Msg )
+openLaunch address body model =
+    openThread (targetForAddress model.snapshot.people 0 address)
+        body
+        { model | tab = MessagesTab, selectedPersonKey = Nothing, newMessageTo = Nothing }
+        |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.loadConversations () ])
+
+
+{-| A known person's whole conversation when the number is theirs; otherwise the
+conversation with that number or sender alone.
+-}
+targetForAddress : List Person -> Int -> String -> ThreadTarget
+targetForAddress people threadId address =
+    case personForAddress people address of
+        Just person ->
+            PersonThread person.lookupKey
+
+        Nothing ->
+            ConversationThread threadId address
+
+
+phoneKey : String -> Maybe String
+phoneKey raw =
+    let
+        digits =
+            String.filter Char.isDigit raw
+    in
+    if String.length digits >= 5 then
+        Just (String.right 7 digits)
+
+    else
+        Nothing
+
+
+personForAddress : List Person -> String -> Maybe Person
+personForAddress people address =
+    case phoneKey address of
+        Just key ->
+            List.head (List.filter (\p -> List.any (\ph -> phoneKey ph == Just key) p.phones) people)
+
+        Nothing ->
+            Nothing
+
+
+threadPerson : Model -> SmsThread -> Maybe Person
+threadPerson model thread =
+    case thread.target of
+        PersonThread key ->
+            findPerson key model.snapshot.people
+
+        ConversationThread _ address ->
+            personForAddress model.snapshot.people address
+
+
+{-| Where a reply goes: the number they last texted from, else their first number.
+Senders without a number (e.g. "PostNord") can't be replied to.
+-}
+replyAddress : Model -> SmsThread -> Maybe String
+replyAddress model thread =
+    let
+        lastIncoming =
+            thread.messages
+                |> List.filter (\m -> m.direction == "incoming")
+                |> List.reverse
+                |> List.head
+                |> Maybe.map .address
+
+        candidate =
+            case thread.target of
+                ConversationThread _ address ->
+                    Just address
+
+                PersonThread key ->
+                    case lastIncoming of
+                        Just address ->
+                            Just address
+
+                        Nothing ->
+                            findPerson key model.snapshot.people |> Maybe.andThen (.phones >> List.head)
+    in
+    candidate |> Maybe.andThen (\a -> phoneKey a |> Maybe.map (always a))
+
+
+launchDecoder : Decoder ( String, String )
+launchDecoder =
+    Decode.map2 Tuple.pair
+        (Decode.field "address" Decode.string)
+        (Decode.oneOf [ Decode.field "body" Decode.string, Decode.succeed "" ])
+
+
+sentDecoder : Decoder ( String, Result String () )
+sentDecoder =
+    Decode.map2 Tuple.pair
+        (Decode.field "request_key" Decode.string)
+        (Decode.field "ok" Decode.bool
+            |> Decode.andThen
+                (\ok ->
+                    if ok then
+                        Decode.succeed (Ok ())
+
+                    else
+                        Decode.map Err (Decode.field "error" Decode.string)
+                )
+        )
+
+
 mergeSmsPage : SmsThreadPage -> SmsThread -> SmsThread
 mergeSmsPage page thread =
     case page.before of
@@ -1426,11 +1804,28 @@ mergeSmsPage page thread =
                     { thread | messages = [], hasMore = False, loading = False }
 
 
-viewSmsThread : Model -> Person -> SmsThread -> Html Msg
-viewSmsThread model person thread =
+viewSmsThread : Model -> SmsThread -> Html Msg
+viewSmsThread model thread =
     let
-        primaryPhone =
-            List.head person.phones
+        perms =
+            model.snapshot.permissions
+
+        person =
+            threadPerson model thread
+
+        ( threadTitle, subtitle ) =
+            case ( person, thread.target ) of
+                ( Just p, _ ) ->
+                    ( p.displayName, String.join " · " p.phones )
+
+                ( Nothing, ConversationThread _ address ) ->
+                    ( address, "Not in your contacts" )
+
+                ( Nothing, PersonThread _ ) ->
+                    ( "Conversation", "" )
+
+        reply =
+            replyAddress model thread
 
         multiNumber =
             (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
@@ -1439,14 +1834,32 @@ viewSmsThread model person thread =
         [ header [ class "topbar thread-topbar" ]
             [ div [ class "topbar-row" ]
                 [ button [ class "btn-secondary", onClick CloseSmsThread ] [ text "← Back" ]
-                , div [ class "thread-title" ]
-                    [ span [ class "avatar avatar-sm" ] [ text (initials person.displayName) ]
+                , div
+                    (class "thread-title"
+                        :: (case person of
+                                Just p ->
+                                    [ onClick (OpenPerson p.lookupKey), class "clickable" ]
+
+                                Nothing ->
+                                    []
+                           )
+                    )
+                    [ span [ class "avatar avatar-sm" ]
+                        [ text
+                            (case person of
+                                Just p ->
+                                    initials p.displayName
+
+                                Nothing ->
+                                    "#"
+                            )
+                        ]
                     , div [ class "person-info" ]
-                        [ div [ class "person-name" ] [ text person.displayName ]
-                        , div [ class "person-sub mono" ] [ text (String.join " · " person.phones) ]
+                        [ div [ class "person-name" ] [ text threadTitle ]
+                        , div [ class "person-sub mono" ] [ text subtitle ]
                         ]
                     ]
-                , case primaryPhone of
+                , case reply of
                     Just phone ->
                         button [ class "icon-btn", onClick (OpenNativeDialer phone), title "Call" ] [ text "☎" ]
 
@@ -1455,7 +1868,7 @@ viewSmsThread model person thread =
                 ]
             ]
         , viewError model.error
-        , if not model.snapshot.permissions.sms then
+        , if not perms.sms then
             main_ [ class "scroll-body" ]
                 [ div [ class "banner-warn" ]
                     [ div []
@@ -1469,24 +1882,71 @@ viewSmsThread model person thread =
           else
             Keyed.node "main"
                 [ class "thread-scroll", id "sms-thread-scroll" ]
-                (viewThreadItems model person thread multiNumber)
-        , footer [ class "thread-footer" ]
-            [ button
-                [ class "btn-secondary thread-reply"
-                , disabled (primaryPhone == Nothing)
-                , onClick (OpenNativeSms (Maybe.withDefault "" primaryPhone))
-                ]
-                [ text "Reply in Messages ↗" ]
-            ]
+                (viewThreadItems model threadTitle thread multiNumber)
+        , footer [ class "thread-footer" ] [ viewComposer model thread reply ]
         ]
+
+
+viewComposer : Model -> SmsThread -> Maybe String -> Html Msg
+viewComposer model thread reply =
+    let
+        perms =
+            model.snapshot.permissions
+    in
+    case reply of
+        Nothing ->
+            p [ class "composer-note" ] [ text "This sender doesn't accept replies." ]
+
+        Just to ->
+            if perms.canSend then
+                Html.form [ class "composer", onSubmit SendSms ]
+                    [ textarea
+                        [ class "composer-input"
+                        , placeholder ("Text " ++ to)
+                        , value thread.draft
+                        , onInput SetSmsDraft
+                        , rows (composerRows thread.draft)
+                        , spellcheck True
+                        ]
+                        []
+                    , button
+                        [ type_ "submit"
+                        , class "btn-primary composer-send"
+                        , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
+                        ]
+                        [ text
+                            (if thread.sending then
+                                "…"
+
+                             else
+                                "Send"
+                            )
+                        ]
+                    ]
+
+            else
+                div [ class "composer-fallback" ]
+                    [ button [ class "btn-secondary thread-reply", onClick (OpenNativeSms to) ]
+                        [ text "Reply in Messages ↗" ]
+                    , if perms.defaultSms then
+                        button [ class "link-btn", onClick (RequestPermission "send") ] [ text "Allow sending from Relay" ]
+
+                      else
+                        button [ class "link-btn", onClick RequestDefaultSms ] [ text "Make Relay your SMS app to reply here" ]
+                    ]
+
+
+composerRows : String -> Int
+composerRows draft =
+    clamp 1 5 (List.length (String.lines draft))
 
 
 {-| Items for the thread, newest first: the scroll container uses
 `flex-direction: column-reverse`, so it opens pinned to the latest message and
 keeps its position when older pages are prepended.
 -}
-viewThreadItems : Model -> Person -> SmsThread -> Bool -> List ( String, Html Msg )
-viewThreadItems model person thread multiNumber =
+viewThreadItems : Model -> String -> SmsThread -> Bool -> List ( String, Html Msg )
+viewThreadItems model threadTitle thread multiNumber =
     if List.isEmpty thread.messages then
         [ ( "empty"
           , div [ class "thread-empty" ]
@@ -1495,7 +1955,7 @@ viewThreadItems model person thread multiNumber =
                         "Loading messages…"
 
                      else
-                        "No text messages with " ++ person.displayName ++ " yet."
+                        "No text messages with " ++ threadTitle ++ " yet."
                     )
                 ]
           )
@@ -1525,9 +1985,6 @@ viewThreadItems model person thread multiNumber =
                ]
 
 
-{-| Takes messages oldest first and returns keyed bubbles and day separators
-newest first.
--}
 threadBody : Int -> Bool -> List SmsMessage -> List ( String, Html Msg )
 threadBody nowLocal multiNumber messages =
     let
@@ -1861,32 +2318,265 @@ viewReminderRow r =
 
 viewDock : Model -> Html Msg
 viewDock model =
+    let
+        unread =
+            model.conversations |> List.map .unread |> List.sum
+
+        tabButton tab label badge =
+            button
+                [ class
+                    (if model.tab == tab then
+                        "dock-btn active"
+
+                     else
+                        "dock-btn"
+                    )
+                , onClick (SelectTab tab)
+                ]
+                [ text label
+                , if badge > 0 then
+                    span [ class "dock-badge mono" ] [ text (String.fromInt badge) ]
+
+                  else
+                    text ""
+                ]
+    in
     nav [ class "dock" ]
         [ div [ class "dock-inner" ]
-            [ button
-                [ class
-                    (if model.tab == MonitorTab then
-                        "dock-btn active"
-
-                     else
-                        "dock-btn"
-                    )
-                , onClick (SelectTab MonitorTab)
-                ]
-                [ text "Monitor" ]
-            , button
-                [ class
-                    (if model.tab == PeopleTab then
-                        "dock-btn active"
-
-                     else
-                        "dock-btn"
-                    )
-                , onClick (SelectTab PeopleTab)
-                ]
-                [ text ("People (" ++ String.fromInt (List.length model.snapshot.people) ++ ")") ]
+            [ tabButton MonitorTab "Monitor" 0
+            , tabButton MessagesTab "Messages" unread
+            , tabButton PeopleTab "People" 0
             ]
         ]
+
+
+
+-- MESSAGES TAB
+
+
+viewMessages : Model -> Html Msg
+viewMessages model =
+    let
+        perms =
+            model.snapshot.permissions
+
+        permissionBanner titleText sub buttonText msg =
+            div [ class "banner-warn" ]
+                [ div []
+                    [ p [ class "banner-warn-title" ] [ text titleText ]
+                    , p [ class "banner-warn-sub" ] [ text sub ]
+                    ]
+                , button [ class "btn-primary", onClick msg ] [ text buttonText ]
+                ]
+    in
+    div [ class "section" ]
+        [ if perms.defaultSms then
+            text ""
+
+          else
+            div [ class "card section default-sms-card" ]
+                [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
+                , p [ class "person-sub wrap" ]
+                    [ text "Receive, read and reply to texts here, with notifications. Picture and group messages (MMS) and chat features (RCS) aren't supported yet: while Relay is your SMS app they won't arrive." ]
+                , div [ class "topbar-row" ]
+                    [ button [ class "link-btn", onClick OpenDefaultAppsSettings ] [ text "Default apps settings" ]
+                    , button [ class "btn-primary", onClick RequestDefaultSms ] [ text "Make default" ]
+                    ]
+                ]
+        , if not perms.sms then
+            permissionBanner "Connect text messages" "Allow SMS access to see your conversations." "Allow" (RequestPermission "sms")
+
+          else
+            text ""
+        , if perms.defaultSms && not perms.canSend then
+            permissionBanner "Allow sending" "Let Relay send and receive texts." "Allow" (RequestPermission "send")
+
+          else
+            text ""
+        , if perms.defaultSms && not perms.notifications then
+            permissionBanner "Turn on notifications" "So new texts alert you." "Allow" (RequestPermission "notifications")
+
+          else
+            text ""
+        , viewNewMessage model
+        , if not model.conversationsLoaded then
+            div [ class "empty-card" ] [ p [] [ text "Loading conversations…" ] ]
+
+          else if List.isEmpty model.conversations then
+            div [ class "empty-card" ] [ p [] [ text "No text messages yet." ] ]
+
+          else
+            div [ class "card-list" ] (List.map (viewConversationRow model) model.conversations)
+        ]
+
+
+viewNewMessage : Model -> Html Msg
+viewNewMessage model =
+    case model.newMessageTo of
+        Nothing ->
+            div [ class "section-header" ]
+                [ span [ class "section-label" ] [ text "Conversations" ]
+                , button [ class "btn-secondary", onClick StartNewMessage ] [ text "+ New message" ]
+                ]
+
+        Just query ->
+            let
+                q =
+                    String.toLower (String.trim query)
+
+                matches =
+                    if String.isEmpty q then
+                        []
+
+                    else
+                        model.snapshot.people
+                            |> List.filter
+                                (\p ->
+                                    not (List.isEmpty p.phones)
+                                        && (String.contains q (String.toLower p.displayName)
+                                                || List.any (\ph -> String.contains (String.filter Char.isDigit q) (String.filter Char.isDigit ph) && String.length (String.filter Char.isDigit q) >= 3) p.phones
+                                           )
+                                )
+                            |> List.take 6
+
+                typedNumber =
+                    let
+                        cleaned =
+                            String.trim query
+                    in
+                    if String.length (String.filter Char.isDigit cleaned) >= 3 && String.all (\c -> Char.isDigit c || String.contains (String.fromChar c) "+ -()") cleaned then
+                        Just cleaned
+
+                    else
+                        Nothing
+            in
+            div [ class "card section" ]
+                [ div [ class "section-header" ]
+                    [ span [ class "section-label" ] [ text "New message" ]
+                    , button [ class "link-btn", onClick CancelNewMessage ] [ text "Cancel" ]
+                    ]
+                , input
+                    [ type_ "text"
+                    , class "input"
+                    , id "new-message-to"
+                    , placeholder "Name or number"
+                    , value query
+                    , onInput SetNewMessageTo
+                    , autocomplete False
+                    , autofocus True
+                    ]
+                    []
+                , div [ class "card-list" ]
+                    ((case typedNumber of
+                        Just number ->
+                            [ button
+                                [ class "suggest-row"
+                                , onClick (StartThreadWith (targetForAddress model.snapshot.people 0 number))
+                                ]
+                                [ text ("Text " ++ number) ]
+                            ]
+
+                        Nothing ->
+                            []
+                     )
+                        ++ List.map
+                            (\p ->
+                                button [ class "suggest-row", onClick (StartThreadWith (PersonThread p.lookupKey)) ]
+                                    [ span [ class "person-name" ] [ text p.displayName ]
+                                    , span [ class "person-sub mono" ] [ text (String.join " · " p.phones) ]
+                                    ]
+                            )
+                            matches
+                    )
+                ]
+
+
+viewConversationRow : Model -> Conversation -> Html Msg
+viewConversationRow model convo =
+    let
+        person =
+            personForAddress model.snapshot.people convo.address
+
+        name =
+            Maybe.map .displayName person |> Maybe.withDefault convo.address
+
+        prefix =
+            if convo.status == "failed" then
+                "Not sent: "
+
+            else if convo.direction == "outgoing" then
+                "You: "
+
+            else
+                ""
+    in
+    article
+        [ class
+            (if convo.unread > 0 then
+                "card card-interactive convo-row unread"
+
+             else
+                "card card-interactive convo-row"
+            )
+        , onClick (OpenConversation convo)
+        ]
+        [ div [ class "person-main" ]
+            [ span [ class "avatar" ]
+                [ text
+                    (case person of
+                        Just p ->
+                            initials p.displayName
+
+                        Nothing ->
+                            "#"
+                    )
+                ]
+            , div [ class "person-info" ]
+                [ div [ class "convo-top" ]
+                    [ span [ class "person-name" ] [ text name ]
+                    , span [ class "convo-time mono" ] [ text (conversationTime model.nowLocal convo.atLocal) ]
+                    ]
+                , div [ class "convo-bottom" ]
+                    [ span [ class "convo-snippet" ] [ text (prefix ++ String.replace "\n" " " convo.snippet) ]
+                    , if convo.unread > 0 then
+                        span [ class "convo-badge mono" ] [ text (String.fromInt convo.unread) ]
+
+                      else
+                        text ""
+                    ]
+                ]
+            ]
+        ]
+
+
+{-| Clock time today, then Yesterday, weekday within the week, else the date.
+-}
+conversationTime : Int -> Int -> String
+conversationTime nowLocal atLocal =
+    let
+        days =
+            calendarDaysAgo nowLocal atLocal
+    in
+    if days == 0 then
+        clockTime atLocal
+
+    else if days < 7 then
+        String.left 3 (dayLabel nowLocal atLocal)
+
+    else
+        let
+            posix =
+                Time.millisToPosix atLocal
+        in
+        String.fromInt (Time.toDay Time.utc posix)
+            ++ " "
+            ++ monthShort (Time.toMonth Time.utc posix)
+            ++ (if Time.toYear Time.utc posix /= Time.toYear Time.utc (Time.millisToPosix nowLocal) then
+                    " " ++ String.fromInt (Time.toYear Time.utc posix)
+
+                else
+                    ""
+               )
 
 
 viewSettingsSheet : Model -> Html Msg

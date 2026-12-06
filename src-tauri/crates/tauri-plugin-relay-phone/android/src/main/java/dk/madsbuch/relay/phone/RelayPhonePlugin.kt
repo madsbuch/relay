@@ -2,10 +2,16 @@ package dk.madsbuch.relay.phone
 
 import android.Manifest
 import android.app.Activity
+import android.app.role.RoleManager
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.provider.Telephony
+import android.webkit.WebView
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.ActivityCallback
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -22,6 +28,8 @@ import java.util.concurrent.Executors
 private const val ALIAS_CONTACTS = "contacts"
 private const val ALIAS_SMS = "sms"
 private const val ALIAS_CALLS = "calls"
+private const val ALIAS_SEND = "send"
+private const val ALIAS_NOTIFICATIONS = "notifications"
 
 @InvokeArg
 class RequestPermissionArgs {
@@ -36,8 +44,26 @@ class PersonHistoryArgs {
 @InvokeArg
 class SmsThreadArgs {
     var phones: List<String> = listOf()
+    var threadId: Long? = null
     var before: Long? = null
     var limit: Int = 150
+}
+
+@InvokeArg
+class ConversationsArgs {
+    var limit: Int = 300
+}
+
+@InvokeArg
+class MarkReadArgs {
+    var phones: List<String> = listOf()
+    var threadId: Long? = null
+}
+
+@InvokeArg
+class SendSmsArgs {
+    lateinit var to: String
+    lateinit var body: String
 }
 
 @InvokeArg
@@ -72,6 +98,8 @@ class OpenEmailArgs {
         Permission(strings = [Manifest.permission.READ_CONTACTS], alias = ALIAS_CONTACTS),
         Permission(strings = [Manifest.permission.READ_SMS], alias = ALIAS_SMS),
         Permission(strings = [Manifest.permission.READ_CALL_LOG], alias = ALIAS_CALLS),
+        Permission(strings = [Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS], alias = ALIAS_SEND),
+        Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = ALIAS_NOTIFICATIONS),
     ],
 )
 class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -80,10 +108,25 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     private fun hasPerm(alias: String): Boolean =
         getPermissionState(alias) == PermissionState.GRANTED
 
+    private fun notificationsAllowed(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(ALIAS_NOTIFICATIONS)
+
     private fun permissionsObject(): JSObject = JSObject()
         .put("contacts", hasPerm(ALIAS_CONTACTS))
         .put("sms", hasPerm(ALIAS_SMS))
         .put("calls", hasPerm(ALIAS_CALLS))
+        .put("canSend", hasPerm(ALIAS_SEND))
+        .put("notifications", notificationsAllowed())
+        .put("defaultSms", SmsStore.isDefaultSmsApp(activity))
+
+    override fun load(webView: WebView) {
+        RelayEvents.attach(webView)
+        RelayEvents.handleIntent(activity.intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        RelayEvents.handleIntent(intent)
+    }
 
     @Command
     fun getPermissions(invoke: Invoke) {
@@ -97,6 +140,14 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
             "contacts" -> ALIAS_CONTACTS
             "sms" -> ALIAS_SMS
             "calls" -> ALIAS_CALLS
+            "send" -> ALIAS_SEND
+            "notifications" -> {
+                if (notificationsAllowed()) {
+                    invoke.resolve(permissionsObject())
+                    return
+                }
+                ALIAS_NOTIFICATIONS
+            }
             else -> {
                 invoke.reject("Unknown permission kind: ${args.kind}")
                 return
@@ -173,7 +224,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun smsThread(invoke: Invoke) {
         val args = invoke.parseArgs(SmsThreadArgs::class.java)
-        if (!hasPerm(ALIAS_SMS) || args.phones.isEmpty()) {
+        if (!hasPerm(ALIAS_SMS) || (args.phones.isEmpty() && args.threadId == null)) {
             invoke.resolve(JSObject().put("messages", JSArray()).put("hasMore", false))
             return
         }
@@ -181,11 +232,112 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         val limit = args.limit.coerceIn(1, 500)
         background.execute {
             try {
-                invoke.resolve(Channels.smsThread(resolver, args.phones, args.before, limit))
+                invoke.resolve(Channels.smsThread(resolver, args.phones, args.threadId, args.before, limit))
             } catch (e: Exception) {
                 invoke.reject("Failed to read SMS thread: ${e.message}")
             }
         }
+    }
+
+    @Command
+    fun conversations(invoke: Invoke) {
+        val args = invoke.parseArgs(ConversationsArgs::class.java)
+        if (!hasPerm(ALIAS_SMS)) {
+            invoke.resolve(JSObject().put("conversations", JSArray()))
+            return
+        }
+        val resolver = activity.contentResolver
+        val limit = args.limit.coerceIn(1, 2000)
+        background.execute {
+            try {
+                invoke.resolve(JSObject().put("conversations", Channels.conversations(resolver, limit)))
+            } catch (e: Exception) {
+                invoke.reject("Failed to read conversations: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun markRead(invoke: Invoke) {
+        val args = invoke.parseArgs(MarkReadArgs::class.java)
+        val resolver = activity.contentResolver
+        background.execute {
+            var updated = 0
+            try {
+                if (SmsStore.isDefaultSmsApp(activity)) {
+                    updated = Channels.markRead(resolver, args.phones, args.threadId)
+                }
+            } catch (_: Exception) {
+                // Not allowed to write: nothing to mark.
+            }
+            Notifier.cancelFor(activity, args.phones)
+            invoke.resolve(JSObject().put("updated", updated))
+        }
+    }
+
+    @Command
+    fun sendSms(invoke: Invoke) {
+        val args = invoke.parseArgs(SendSmsArgs::class.java)
+        val to = args.to.trim()
+        val body = args.body.trim()
+        if (to.isEmpty() || body.isEmpty()) {
+            invoke.reject("A text needs a recipient and a message")
+            return
+        }
+        if (!hasPerm(ALIAS_SEND)) {
+            invoke.reject("Relay isn't allowed to send texts yet")
+            return
+        }
+        background.execute {
+            try {
+                SmsSender.send(activity, to, body)
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("Could not send text: ${e.message}")
+            }
+        }
+    }
+
+    /** Asks Android to make Relay the default SMS app. */
+    @Command
+    fun requestDefaultSms(invoke: Invoke) {
+        if (SmsStore.isDefaultSmsApp(activity)) {
+            invoke.resolve(permissionsObject())
+            return
+        }
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = activity.getSystemService(RoleManager::class.java)
+            if (roles == null || !roles.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                invoke.reject("This phone doesn't let apps become the default SMS app")
+                return
+            }
+            roles.createRequestRoleIntent(RoleManager.ROLE_SMS)
+        } else {
+            Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, activity.packageName)
+        }
+        startActivityForResult(invoke, intent, "onDefaultSmsResult")
+    }
+
+    @ActivityCallback
+    private fun onDefaultSmsResult(invoke: Invoke, @Suppress("UNUSED_PARAMETER") result: ActivityResult) {
+        invoke.resolve(permissionsObject())
+    }
+
+    /** Android stops showing the role dialog after it is declined twice; settings always work. */
+    @Command
+    fun openDefaultAppsSettings(invoke: Invoke) {
+        try {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Could not open settings: ${e.message}")
+        }
+    }
+
+    @Command
+    fun takeLaunchRequest(invoke: Invoke) {
+        invoke.resolve(JSObject().put("request", RelayEvents.takeLaunch()))
     }
 
     /** Matches the status and navigation bars to the app theme: icon contrast and background. */

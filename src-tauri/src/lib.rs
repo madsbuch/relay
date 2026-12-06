@@ -9,12 +9,14 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_relay_phone::RelayPhoneExt;
 
 use crate::models::{
-    AppSnapshotDto, CreateReminderInput, LogTouchpointInput, SmsMessageDto, SmsThreadDto,
-    TimelineEventDto,
+    AppSnapshotDto, ConversationDto, CreateReminderInput, LaunchRequestDto, LogTouchpointInput,
+    SmsMessageDto, SmsThreadDto, TimelineEventDto,
 };
 
 /// How many SMS messages the in-app thread reader loads per page.
 const SMS_THREAD_PAGE: u32 = 150;
+/// How many conversations the Messages tab lists.
+const CONVERSATION_LIMIT: u32 = 400;
 
 struct AppState {
     conn: Mutex<SqliteConnection>,
@@ -93,24 +95,39 @@ async fn get_person_timeline(
     db::load_merged_timeline(&mut conn, &lookup_key, phone_events)
 }
 
+/// The numbers a conversation covers: all of a person's numbers, or the one address.
+/// A conversation can also be named by Android's thread id alone (e.g. senders like
+/// "PostNord" that have no number).
+fn thread_phones(
+    state: &State<'_, AppState>,
+    lookup_key: Option<&str>,
+    address: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if let Some(key) = lookup_key {
+        let mut conn = lock_db(state)?;
+        return db::phones_for_person(&mut conn, key);
+    }
+    Ok(address.map(|a| vec![a.to_string()]).unwrap_or_default())
+}
+
 #[tauri::command]
 async fn get_sms_thread(
     app: AppHandle,
     state: State<'_, AppState>,
-    lookup_key: String,
+    lookup_key: Option<String>,
+    thread_id: Option<i64>,
+    address: Option<String>,
     before: Option<i64>,
 ) -> Result<SmsThreadDto, String> {
-    let phones = {
-        let mut conn = lock_db(&state)?;
-        db::phones_for_person(&mut conn, &lookup_key)?
-    };
+    let phones = thread_phones(&state, lookup_key.as_deref(), address.as_deref())?;
+    // A person's conversation spans their numbers; otherwise prefer Android's thread.
+    let thread_id = if lookup_key.is_some() { None } else { thread_id };
     let thread = app
         .relay_phone()
-        .sms_thread(phones, before, SMS_THREAD_PAGE)
+        .sms_thread(phones, thread_id, before, SMS_THREAD_PAGE)
         .await
         .map_err(|e| e.to_string())?;
     Ok(SmsThreadDto {
-        lookup_key,
         before,
         messages: thread
             .messages
@@ -127,6 +144,84 @@ async fn get_sms_thread(
             .collect(),
         has_more: thread.has_more,
     })
+}
+
+#[tauri::command]
+async fn list_conversations(app: AppHandle) -> Result<Vec<ConversationDto>, String> {
+    let conversations = app
+        .relay_phone()
+        .conversations(CONVERSATION_LIMIT)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(conversations
+        .into_iter()
+        .map(|c| ConversationDto {
+            thread_id: c.thread_id,
+            address: c.address,
+            at: c.at,
+            direction: c.direction,
+            status: c.status,
+            snippet: c.snippet,
+            unread: c.unread,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn mark_sms_read(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: Option<String>,
+    thread_id: Option<i64>,
+    address: Option<String>,
+) -> Result<(), String> {
+    let phones = thread_phones(&state, lookup_key.as_deref(), address.as_deref())?;
+    let thread_id = if lookup_key.is_some() { None } else { thread_id };
+    app.relay_phone()
+        .mark_read(phones, thread_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn send_sms(app: AppHandle, to: String, body: String) -> Result<(), String> {
+    app.relay_phone()
+        .send_sms(&to, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn request_default_sms(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshotDto, String> {
+    app.relay_phone()
+        .request_default_sms()
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_and_snapshot(&app, &state).await
+}
+
+#[tauri::command]
+async fn open_default_apps_settings(app: AppHandle) -> Result<(), String> {
+    app.relay_phone()
+        .open_default_apps_settings()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn take_launch_request(app: AppHandle) -> Result<Option<LaunchRequestDto>, String> {
+    let request = app
+        .relay_phone()
+        .take_launch_request()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(request.map(|r| LaunchRequestDto {
+        address: r.address,
+        body: r.body,
+    }))
 }
 
 #[tauri::command]
@@ -344,6 +439,12 @@ pub fn run() {
             request_permission,
             get_person_timeline,
             get_sms_thread,
+            list_conversations,
+            mark_sms_read,
+            send_sms,
+            request_default_sms,
+            open_default_apps_settings,
+            take_launch_request,
             toggle_star,
             set_checkin,
             add_cadence_preset,

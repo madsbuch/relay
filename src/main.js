@@ -106,16 +106,83 @@ app.ports.loadTimeline.subscribe(async (lookupKey) => {
   }
 });
 
-app.ports.loadSmsThread.subscribe(async ({ lookupKey, before }) => {
+function errorText(err) {
+  return typeof err === "string" ? err : String(err);
+}
+
+app.ports.loadSmsThread.subscribe(
+  async ({ requestKey, lookupKey, threadId, address, before }) => {
+    try {
+      const thread = await invoke("get_sms_thread", {
+        lookupKey,
+        threadId,
+        address,
+        before,
+      });
+      for (const m of thread.messages) m.at_local = localMs(m.at);
+      thread.now_local = localMs(Date.now());
+      thread.request_key = requestKey;
+      app.ports.onSmsThread.send(thread);
+    } catch (err) {
+      app.ports.onError.send(errorText(err));
+    }
+  },
+);
+
+app.ports.loadConversations.subscribe(async () => {
   try {
-    const thread = await invoke("get_sms_thread", { lookupKey, before });
-    for (const m of thread.messages) m.at_local = localMs(m.at);
-    thread.now_local = localMs(Date.now());
-    app.ports.onSmsThread.send(thread);
+    const conversations = await invoke("list_conversations");
+    for (const c of conversations) c.at_local = localMs(c.at);
+    app.ports.onConversations.send({
+      conversations,
+      now_local: localMs(Date.now()),
+    });
   } catch (err) {
-    app.ports.onError.send(typeof err === "string" ? err : String(err));
+    app.ports.onError.send(errorText(err));
   }
 });
+
+app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address }) => {
+  callVoid("mark_sms_read", { lookupKey, threadId, address });
+});
+
+app.ports.sendSms.subscribe(async ({ requestKey, to, body }) => {
+  try {
+    await invoke("send_sms", { to, body });
+    app.ports.onSmsSent.send({ request_key: requestKey, ok: true });
+  } catch (err) {
+    app.ports.onSmsSent.send({
+      request_key: requestKey,
+      ok: false,
+      error: errorText(err),
+    });
+  }
+});
+
+app.ports.requestDefaultSms.subscribe(() => {
+  callSnapshot("request_default_sms");
+});
+
+app.ports.openDefaultAppsSettings.subscribe(() => {
+  callVoid("open_default_apps_settings");
+});
+
+// Native side: texts arrived, were sent or failed.
+window.addEventListener("relay:sms-changed", () => {
+  app.ports.onSmsChanged.send(null);
+});
+
+// Native side: a notification or another app asked to open a conversation.
+async function checkLaunchRequest() {
+  try {
+    const request = await invoke("take_launch_request");
+    if (request) app.ports.onLaunchRequest.send(request);
+  } catch {
+    // Not available off Android.
+  }
+}
+window.addEventListener("relay:launch", checkLaunchRequest);
+checkLaunchRequest();
 
 app.ports.toggleStar.subscribe((lookupKey) => {
   callSnapshot("toggle_star", { lookupKey });

@@ -1,6 +1,7 @@
 package dk.madsbuch.relay.phone
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.provider.CallLog.Calls
 import android.provider.Telephony.Sms
 import android.telephony.PhoneNumberUtils
@@ -117,16 +118,29 @@ internal object Channels {
      * Reads the full SMS conversation with a person (across all their numbers), oldest first.
      * Pages backwards in time: pass the `at` of the oldest message already shown as [before].
      */
+    /**
+     * Selects one Android conversation by [threadId], or every message with any of [phones]
+     * (a person can have several numbers, which Android keeps as separate conversations).
+     */
+    private fun threadSelection(phones: List<String>, threadId: Long?): Pair<String, Array<String>>? =
+        if (threadId != null && threadId > 0) {
+            "${Sms.THREAD_ID} = ?" to arrayOf(threadId.toString())
+        } else {
+            numberSelection(Sms.ADDRESS, phones)
+        }
+
     fun smsThread(
         resolver: ContentResolver,
         phones: List<String>,
+        threadId: Long?,
         before: Long?,
         limit: Int,
     ): JSObject {
         val messages = ArrayList<JSObject>()
         var hasMore = false
+        val byThread = threadId != null && threadId > 0
 
-        numberSelection(Sms.ADDRESS, phones)?.let { (numberWhere, numberArgs) ->
+        threadSelection(phones, threadId)?.let { (numberWhere, numberArgs) ->
             val where = StringBuilder("(").append(numberWhere).append(")")
             val args = numberArgs.toMutableList()
             where.append(" AND ${Sms.TYPE} != ?")
@@ -145,7 +159,7 @@ internal object Channels {
             )?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val address = cursor.getString(1)
-                    if (!sameNumber(address, phones)) continue
+                    if (!byThread && !sameNumber(address, phones)) continue
                     if (messages.size >= limit) {
                         hasMore = true
                         break
@@ -176,6 +190,66 @@ internal object Channels {
             result.put(msg)
         }
         return JSObject().put("messages", result).put("hasMore", hasMore)
+    }
+
+    /** Latest message per Android conversation, newest first, with unread counts. */
+    fun conversations(resolver: ContentResolver, limit: Int): JSArray {
+        class Entry(val obj: JSObject, var unread: Int)
+
+        val byThread = LinkedHashMap<Long, Entry>()
+        resolver.query(
+            Sms.CONTENT_URI,
+            arrayOf(Sms.THREAD_ID, Sms.ADDRESS, Sms.DATE, Sms.TYPE, Sms.BODY, Sms.READ),
+            "${Sms.TYPE} != ?",
+            arrayOf(Sms.MESSAGE_TYPE_DRAFT.toString()),
+            "${Sms.DATE} DESC",
+        )?.use { cursor ->
+            var rows = 0
+            while (cursor.moveToNext() && rows++ < LATEST_MAX_ROWS) {
+                val threadId = cursor.getLong(0)
+                val type = cursor.getInt(3)
+                val unreadIncoming = type == Sms.MESSAGE_TYPE_INBOX && cursor.getInt(5) == 0
+                val existing = byThread[threadId]
+                if (existing != null) {
+                    if (unreadIncoming) existing.unread++
+                    continue
+                }
+                if (byThread.size >= limit) continue
+                val direction = if (type == Sms.MESSAGE_TYPE_INBOX) "incoming" else "outgoing"
+                val status = when (type) {
+                    Sms.MESSAGE_TYPE_INBOX -> "received"
+                    Sms.MESSAGE_TYPE_SENT -> "sent"
+                    Sms.MESSAGE_TYPE_FAILED -> "failed"
+                    else -> "sending"
+                }
+                byThread[threadId] = Entry(
+                    JSObject()
+                        .put("threadId", threadId)
+                        .put("address", cursor.getString(1) ?: "")
+                        .put("at", cursor.getLong(2))
+                        .put("direction", direction)
+                        .put("status", status)
+                        .put("snippet", cursor.getString(4) ?: ""),
+                    if (unreadIncoming) 1 else 0,
+                )
+            }
+        }
+
+        val result = JSArray()
+        for (entry in byThread.values) {
+            result.put(entry.obj.put("unread", entry.unread))
+        }
+        return result
+    }
+
+    /** Marks a conversation read. Only takes effect for the default SMS app. */
+    fun markRead(resolver: ContentResolver, phones: List<String>, threadId: Long?): Int {
+        val (where, args) = threadSelection(phones, threadId) ?: return 0
+        val values = ContentValues().apply {
+            put(Sms.READ, 1)
+            put(Sms.SEEN, 1)
+        }
+        return resolver.update(Sms.CONTENT_URI, values, "($where) AND ${Sms.READ} = 0", args)
     }
 
     fun latestTouches(
