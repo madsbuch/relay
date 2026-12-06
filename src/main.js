@@ -221,10 +221,13 @@ app.ports.setSmsSim.subscribe(async (id) => {
   refreshSims();
 });
 
-app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body }) => {
+app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body, attachments }) => {
   try {
     if (signalThread) {
       await invoke("send_signal", { threadKey: signalThread, body });
+    } else if (attachments && attachments.length > 0) {
+      // A picture message (MMS): files plus the text, if any.
+      await invoke("send_mms", { to, body, attachments });
     } else {
       await invoke("send_sms", { to, body });
     }
@@ -236,6 +239,23 @@ app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body }) => {
       error: errorText(err),
     });
   }
+});
+
+app.ports.pickAttachments.subscribe(async (requestKey) => {
+  try {
+    const picked = await invoke("pick_attachments");
+    app.ports.onAttachments.send({
+      request_key: requestKey,
+      attachments: picked.attachments || [],
+      problems: picked.problems || "",
+    });
+  } catch (err) {
+    app.ports.onAttachments.send({ request_key: requestKey, attachments: [], error: errorText(err) });
+  }
+});
+
+app.ports.discardAttachment.subscribe((id) => {
+  callVoid("discard_attachment", { id });
 });
 
 app.ports.requestDefaultSms.subscribe(() => {

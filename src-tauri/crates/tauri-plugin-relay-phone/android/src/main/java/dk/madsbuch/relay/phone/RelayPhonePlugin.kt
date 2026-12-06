@@ -88,6 +88,18 @@ class SendSmsArgs {
 }
 
 @InvokeArg
+class SendMmsArgs {
+    lateinit var to: String
+    var body: String = ""
+    var attachments: List<String> = emptyList()
+}
+
+@InvokeArg
+class AttachmentArgs {
+    lateinit var id: String
+}
+
+@InvokeArg
 class SystemBarsArgs {
     var dark: Boolean = true
     var color: String = "#030404"
@@ -126,6 +138,9 @@ class OpenEmailArgs {
 )
 class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     private val background = Executors.newSingleThreadExecutor()
+
+    /** Picture messages take a while to go out; reading threads mustn't wait on them. */
+    private val mmsSending = Executors.newSingleThreadExecutor()
 
     private fun hasPerm(alias: String): Boolean =
         getPermissionState(alias) == PermissionState.GRANTED
@@ -345,6 +360,82 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("Could not send text: ${e.message}")
             }
         }
+    }
+
+    /** Sends a picture message: staged files and an optional text. */
+    @Command
+    fun sendMms(invoke: Invoke) {
+        val args = invoke.parseArgs(SendMmsArgs::class.java)
+        val to = args.to.trim()
+        if (to.isEmpty() || args.attachments.isEmpty()) {
+            invoke.reject("A picture message needs a recipient and a file")
+            return
+        }
+        if (!hasPerm(ALIAS_SEND)) {
+            invoke.reject("Relay isn't allowed to send messages yet")
+            return
+        }
+        mmsSending.execute {
+            try {
+                val confirmed = MmsSender.send(activity, to, args.body, args.attachments)
+                invoke.resolve(JSObject().put("confirmed", confirmed))
+            } catch (e: SmsSender.SendFailed) {
+                invoke.reject("Not sent: ${e.message}")
+            } catch (e: Exception) {
+                invoke.reject("Could not send the picture message: ${e.message}")
+            }
+        }
+    }
+
+    /** Opens Android's file picker; the picked files are staged for sending. */
+    @Command
+    fun pickAttachments(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        try {
+            startActivityForResult(invoke, Intent.createChooser(intent, "Attach"), "onAttachmentsPicked")
+        } catch (e: Exception) {
+            invoke.reject("Could not open the file picker: ${e.message}")
+        }
+    }
+
+    @ActivityCallback
+    private fun onAttachmentsPicked(invoke: Invoke, result: ActivityResult) {
+        val data = result.data
+        if (result.resultCode != Activity.RESULT_OK || data == null) {
+            invoke.resolve(JSObject().put("attachments", JSArray()))
+            return
+        }
+        val uris = ArrayList<Uri>()
+        data.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) } }
+        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        background.execute {
+            val list = JSArray()
+            val problems = ArrayList<String>()
+            for (uri in uris.distinct()) {
+                try {
+                    list.put(Attachments.describe(activity, Attachments.stage(activity, uri)))
+                } catch (e: Exception) {
+                    problems.add(e.message ?: "A file couldn't be read")
+                }
+            }
+            if (list.length() == 0 && problems.isNotEmpty()) {
+                invoke.reject(problems.joinToString("; "))
+            } else {
+                invoke.resolve(JSObject().put("attachments", list).put("problems", problems.joinToString("; ")))
+            }
+        }
+    }
+
+    /** Forgets a staged file removed from the composer. */
+    @Command
+    fun discardAttachment(invoke: Invoke) {
+        val args = invoke.parseArgs(AttachmentArgs::class.java)
+        Attachments.remove(activity, args.id)
+        invoke.resolve()
     }
 
     /** Asks Android to make Relay the default SMS app. */

@@ -120,7 +120,7 @@ internal object SmsSender {
      * the SIM chosen for texts; else the SIM of the latest text with this number, so a reply
      * leaves from the SIM the conversation is on; else the first active SIM; else the default.
      */
-    private fun smsSubscription(context: Context, to: String): Int {
+    fun smsSubscription(context: Context, to: String): Int {
         val active = activeSims(context)
         preferredSim(context)
             ?.takeIf { active == null || it in active }

@@ -2,6 +2,7 @@ package dk.madsbuch.relay.phone
 
 import android.content.Intent
 import android.webkit.WebView
+import org.json.JSONArray
 import app.tauri.plugin.JSObject
 import java.lang.ref.WeakReference
 
@@ -13,6 +14,10 @@ import java.lang.ref.WeakReference
 internal object RelayEvents {
     const val EXTRA_OPEN_ADDRESS = "dk.madsbuch.relay.phone.OPEN_ADDRESS"
     const val EXTRA_COMPOSE_BODY = "dk.madsbuch.relay.phone.COMPOSE_BODY"
+    /** Staged files ([Attachments]), as a JSON array of their descriptions. */
+    const val EXTRA_ATTACHMENTS = "dk.madsbuch.relay.phone.ATTACHMENTS"
+    /** Shared to Relay without a recipient: the page asks who to send it to. */
+    const val EXTRA_SHARED = "dk.madsbuch.relay.phone.SHARED"
 
     @Volatile
     private var webView: WeakReference<WebView>? = null
@@ -27,16 +32,30 @@ internal object RelayEvents {
     /** Messages were received, sent, failed or marked read. */
     fun smsChanged() = dispatch("relay:sms-changed")
 
-    /** Records a request (from a notification or another app) to open a conversation. */
+    /**
+     * Records a request (from a notification or another app) to open a conversation, or,
+     * for things shared to Relay, to pick who to send them to (no address).
+     */
     fun handleIntent(intent: Intent?) {
-        val address = intent?.getStringExtra(EXTRA_OPEN_ADDRESS)?.trim()
-        if (address.isNullOrEmpty()) return
+        if (intent == null) return
+        val address = intent.getStringExtra(EXTRA_OPEN_ADDRESS)?.trim() ?: ""
+        val body = intent.getStringExtra(EXTRA_COMPOSE_BODY) ?: ""
+        val attachments = try {
+            JSONArray(intent.getStringExtra(EXTRA_ATTACHMENTS) ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val shared = intent.getBooleanExtra(EXTRA_SHARED, false)
+        if (address.isEmpty() && !shared) return
         pendingLaunch = JSObject()
             .put("address", address)
-            .put("body", intent.getStringExtra(EXTRA_COMPOSE_BODY) ?: "")
+            .put("body", body)
+            .put("attachments", attachments)
         // Don't act on it again if the activity is recreated with the same intent.
         intent.removeExtra(EXTRA_OPEN_ADDRESS)
         intent.removeExtra(EXTRA_COMPOSE_BODY)
+        intent.removeExtra(EXTRA_ATTACHMENTS)
+        intent.removeExtra(EXTRA_SHARED)
         dispatch("relay:launch")
     }
 

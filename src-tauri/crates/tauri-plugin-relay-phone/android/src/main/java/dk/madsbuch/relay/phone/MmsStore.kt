@@ -313,8 +313,16 @@ internal object MmsStore {
         val uri = resolver.insert(Mms.Inbox.CONTENT_URI, values) ?: return null
         val id = uri.lastPathSegment?.toLongOrNull() ?: return null
 
+        insertParts(resolver, id, message.parts)
+        insertAddress(resolver, id, message.from, ADDR_FROM)
+        message.to.forEach { insertAddress(resolver, id, it, ADDR_TO) }
+        message.cc.forEach { insertAddress(resolver, id, it, ADDR_CC) }
+        return threadId
+    }
+
+    private fun insertParts(resolver: ContentResolver, id: Long, parts: List<MmsPdu.Part>) {
         val partsUri = Uri.parse("content://mms/$id/part")
-        message.parts.forEachIndexed { index, part ->
+        parts.forEachIndexed { index, part ->
             val textual = part.isText || part.contentType.contains("smil")
             val partValues = ContentValues().apply {
                 put(Mms.Part.MSG_ID, id)
@@ -336,23 +344,59 @@ internal object MmsStore {
                 }
             }
         }
+    }
 
-        val addrUri = Uri.parse("content://mms/$id/addr")
-        fun addAddress(address: String, type: Int) {
-            if (address.isBlank()) return
-            resolver.insert(
-                addrUri,
-                ContentValues().apply {
-                    put(Mms.Addr.MSG_ID, id)
-                    put(Mms.Addr.ADDRESS, address)
-                    put(Mms.Addr.TYPE, type)
-                    put(Mms.Addr.CHARSET, CHARSET_UTF8)
-                },
-            )
+    private fun insertAddress(resolver: ContentResolver, id: Long, address: String, type: Int) {
+        if (address.isBlank()) return
+        resolver.insert(
+            Uri.parse("content://mms/$id/addr"),
+            ContentValues().apply {
+                put(Mms.Addr.MSG_ID, id)
+                put(Mms.Addr.ADDRESS, address)
+                put(Mms.Addr.TYPE, type)
+                put(Mms.Addr.CHARSET, CHARSET_UTF8)
+            },
+        )
+    }
+
+    /** Records a message Relay is sending, in the outbox. Returns its uri. */
+    fun insertOutgoing(
+        context: Context,
+        to: List<String>,
+        parts: List<MmsPdu.Part>,
+        transactionId: String,
+        subscriptionId: Int,
+        size: Int,
+    ): Uri? {
+        val resolver = context.contentResolver
+        val threadId = Threads.getOrCreateThreadId(context, to.toSet())
+        val values = ContentValues().apply {
+            put(Mms.THREAD_ID, threadId)
+            put(Mms.DATE, System.currentTimeMillis() / 1000)
+            put(Mms.MESSAGE_BOX, Mms.MESSAGE_BOX_OUTBOX)
+            put(Mms.READ, 1)
+            put(Mms.SEEN, 1)
+            put(Mms.MESSAGE_TYPE, TYPE_SEND_REQ)
+            put(Mms.MMS_VERSION, 0x12)
+            put(Mms.TRANSACTION_ID, transactionId)
+            put(Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+            put(Mms.MESSAGE_SIZE, size)
+            put(Mms.TEXT_ONLY, if (parts.all { it.isText }) 1 else 0)
+            if (subscriptionId >= 0) put(Mms.SUBSCRIPTION_ID, subscriptionId)
         }
-        addAddress(message.from, ADDR_FROM)
-        message.to.forEach { addAddress(it, ADDR_TO) }
-        message.cc.forEach { addAddress(it, ADDR_CC) }
-        return threadId
+        val uri = resolver.insert(Mms.Outbox.CONTENT_URI, values) ?: return null
+        val id = uri.lastPathSegment?.toLongOrNull() ?: return null
+        insertParts(resolver, id, parts)
+        insertAddress(resolver, id, "insert-address-token", ADDR_FROM)
+        to.forEach { insertAddress(resolver, id, it, ADDR_TO) }
+        return uri
+    }
+
+    /** Moves a message Relay sent to the sent or failed box. */
+    fun setBox(context: Context, uri: Uri, box: Int) {
+        try {
+            context.contentResolver.update(uri, ContentValues().apply { put(Mms.MESSAGE_BOX, box) }, null, null)
+        } catch (_: Exception) {
+        }
     }
 }

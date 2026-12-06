@@ -1,6 +1,6 @@
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
-use tauri_plugin_relay_phone::models::PermissionStatus;
+use tauri_plugin_relay_phone::models::{Attachment, PermissionStatus};
 
 use crate::schema::{people, person_tags, reminders, tags, touchpoints};
 
@@ -199,6 +199,7 @@ pub struct ConversationDto {
 pub struct LaunchRequestDto {
     pub address: String,
     pub body: String,
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Serialize)]

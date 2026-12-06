@@ -19,6 +19,9 @@ port module Ports exposing
     , copyText
     , onSmsChanged
     , onSmsSent
+    , onAttachments
+    , pickAttachments
+    , discardAttachment
     , onSims
     , onClock
     , setConversationCategory
@@ -66,6 +69,14 @@ port markSmsRead : Encode.Value -> Cmd msg
 
 
 port sendSms : Encode.Value -> Cmd msg
+
+
+{-| Opens the file picker for the thread with this request key.
+-}
+port pickAttachments : String -> Cmd msg
+
+
+port discardAttachment : String -> Cmd msg
 
 
 port requestDefaultSms : () -> Cmd msg
@@ -137,6 +148,9 @@ port onLaunchRequest : (Encode.Value -> msg) -> Sub msg
 
 
 port onSmsSent : (Encode.Value -> msg) -> Sub msg
+
+
+port onAttachments : (Encode.Value -> msg) -> Sub msg
 
 
 port onError : (String -> msg) -> Sub msg

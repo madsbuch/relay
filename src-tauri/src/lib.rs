@@ -367,7 +367,39 @@ async fn take_launch_request(app: AppHandle) -> Result<Option<LaunchRequestDto>,
     Ok(request.map(|r| LaunchRequestDto {
         address: r.address,
         body: r.body,
+        attachments: r.attachments,
     }))
+}
+
+#[tauri::command]
+async fn send_mms(
+    app: AppHandle,
+    to: String,
+    body: String,
+    attachments: Vec<String>,
+) -> Result<(), String> {
+    app.relay_phone()
+        .send_mms(&to, &body, attachments)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_attachments(
+    app: AppHandle,
+) -> Result<tauri_plugin_relay_phone::models::AttachmentsResponse, String> {
+    app.relay_phone()
+        .pick_attachments()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn discard_attachment(app: AppHandle, id: String) -> Result<(), String> {
+    app.relay_phone()
+        .discard_attachment(&id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -588,6 +620,9 @@ pub fn run() {
             list_conversations,
             mark_sms_read,
             send_sms,
+            send_mms,
+            pick_attachments,
+            discard_attachment,
             request_default_sms,
             open_default_apps_settings,
             take_launch_request,

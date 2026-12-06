@@ -56,11 +56,17 @@ object MmsPdu {
     }
 
     fun parseRetrieveConf(pdu: ByteArray): Message {
+        val message = parseMessage(pdu)
+        if (message.messageType != TYPE_RETRIEVE_CONF) {
+            throw Malformed("Not a retrieved message (type ${message.messageType})")
+        }
+        return message
+    }
+
+    /** Any message PDU with a body (retrieved or to send). */
+    fun parseMessage(pdu: ByteArray): Message {
         val reader = Reader(pdu)
         val headers = reader.readHeaders(stopAtContentType = true)
-        if (headers.messageType != TYPE_RETRIEVE_CONF) {
-            throw Malformed("Not a retrieved message (type ${headers.messageType})")
-        }
         val parts = if (headers.contentType.contains("multipart")) {
             reader.readMultipart()
         } else {
@@ -316,8 +322,96 @@ object MmsPdu {
         else -> Charsets.UTF_8
     }
 
-    /** Builds PDUs, for tests. */
+    const val TYPE_SEND_REQ = 0x80
+    const val CHARSET_UTF8 = 106
+
+    /**
+     * An outgoing message (M-Send.req): to [to], with [parts] (a SMIL layout is added), as
+     * multipart/related. The sender is left for the carrier to fill in.
+     */
+    fun composeSendReq(transactionId: String, to: List<String>, parts: List<Part>): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x8C); out.write(TYPE_SEND_REQ) // Message type
+        out.write(0x98); Build.text(out, transactionId) // Transaction id
+        out.write(0x8D); out.write(0x92) // MMS version 1.2
+        out.write(0x89); out.write(1); out.write(0x81) // From: insert-address-token
+        for (address in to) {
+            out.write(0x97); Build.text(out, encodeAddress(address)) // To
+        }
+        out.write(0x8A); out.write(0x80) // Message class: personal
+        out.write(0x86); out.write(0x81) // Delivery report: no
+        out.write(0x90); out.write(0x81) // Read report: no
+
+        val smil = Part("application/smil", "smil.xml", "smil", "smil.xml", CHARSET_UTF8, smilFor(parts).toByteArray())
+        val all = listOf(smil) + parts
+
+        // Content type, last: multipart/related, starting at the SMIL part.
+        val type = ByteArrayOutputStream()
+        type.write(0xB3) // application/vnd.wap.multipart.related
+        type.write(0x8A); Build.text(type, "<smil>") // start
+        type.write(0x89); Build.text(type, "application/smil") // type
+        out.write(0x84); Build.valueLength(out, type.size()); out.write(type.toByteArray())
+
+        Build.uintvar(out, all.size)
+        for (part in all) {
+            val headers = ByteArrayOutputStream()
+            val partType = ByteArrayOutputStream()
+            Build.text(partType, part.contentType)
+            if (part.contentType.startsWith("text/") || part.contentType == "application/smil") {
+                partType.write(0x81); partType.write(0x80 or CHARSET_UTF8) // charset: utf-8
+            }
+            if (part.name.isNotEmpty()) {
+                partType.write(0x85); Build.text(partType, part.name) // name
+            }
+            Build.valueLength(headers, partType.size()); headers.write(partType.toByteArray())
+            headers.write(0xC0); headers.write(0x22); Build.text(headers, "<${part.contentId}>") // Content-ID
+            headers.write(0x8E); Build.text(headers, part.contentLocation) // Content-Location
+            Build.uintvar(out, headers.size())
+            Build.uintvar(out, part.data.size)
+            out.write(headers.toByteArray())
+            out.write(part.data)
+        }
+        return out.toByteArray()
+    }
+
+    /** "+45 12 34 56 78" -> "+4512345678/TYPE=PLMN"; e-mail addresses as they are. */
+    fun encodeAddress(address: String): String {
+        if (address.contains('@')) return address
+        val clean = address.filter { it.isDigit() || it == '+' }
+        return "$clean/TYPE=PLMN"
+    }
+
+    /** A layout showing each part in turn, as phones expect. */
+    private fun smilFor(parts: List<Part>): String {
+        val body = StringBuilder()
+        for (part in parts) {
+            val src = part.contentLocation.replace("\"", "")
+            val element = when {
+                part.isImage -> "<img src=\"$src\" region=\"Image\"/>"
+                part.isText -> "<text src=\"$src\" region=\"Text\"/>"
+                part.contentType.startsWith("audio/") -> "<audio src=\"$src\"/>"
+                part.contentType.startsWith("video/") -> "<video src=\"$src\" region=\"Image\"/>"
+                else -> "<ref src=\"$src\"/>"
+            }
+            body.append("<par dur=\"5000ms\">").append(element).append("</par>")
+        }
+        return "<smil><head><layout><root-layout width=\"100%\" height=\"100%\"/>" +
+            "<region id=\"Image\" left=\"0\" top=\"0\" width=\"100%\" height=\"80%\" fit=\"meet\"/>" +
+            "<region id=\"Text\" left=\"0\" top=\"80%\" width=\"100%\" height=\"20%\" fit=\"scroll\"/>" +
+            "</layout></head><body>$body</body></smil>"
+    }
+
+    /** Writing PDUs. */
     object Build {
+        fun valueLength(out: ByteArrayOutputStream, length: Int) {
+            if (length <= 30) {
+                out.write(length)
+            } else {
+                out.write(31)
+                uintvar(out, length)
+            }
+        }
+
         fun uintvar(out: ByteArrayOutputStream, value: Int) {
             val bytes = ArrayList<Int>()
             var v = value

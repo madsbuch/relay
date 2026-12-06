@@ -87,6 +87,22 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn send_mms(&self, to: &str, body: &str, attachments: Vec<String>) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("sendMms", json!({ "to": to, "body": body, "attachments": attachments }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn pick_attachments(&self) -> crate::Result<AttachmentsResponse> {
+        self.call("pickAttachments", ()).await
+    }
+
+    pub async fn discard_attachment(&self, id: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("discardAttachment", json!({ "id": id })).await?;
+        Ok(())
+    }
+
     pub async fn request_default_sms(&self) -> crate::Result<PermissionStatus> {
         self.call("requestDefaultSms", ()).await
     }

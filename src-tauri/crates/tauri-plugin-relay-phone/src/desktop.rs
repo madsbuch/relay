@@ -276,6 +276,19 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn send_mms(&self, to: &str, body: &str, attachments: Vec<String>) -> crate::Result<()> {
+        let note = format!("[{} file(s)] {body}", attachments.len());
+        self.send_sms(to, note.trim()).await
+    }
+
+    pub async fn pick_attachments(&self) -> crate::Result<AttachmentsResponse> {
+        Ok(AttachmentsResponse::default())
+    }
+
+    pub async fn discard_attachment(&self, _id: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn request_default_sms(&self) -> crate::Result<PermissionStatus> {
         self.permissions().await
     }

@@ -125,9 +125,37 @@ pub struct ConversationsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchRequest {
+    /// Empty for things shared to Relay: the user picks who to send them to.
     pub address: String,
     #[serde(default)]
     pub body: String,
+    /// Files shared or attached, staged for a picture message.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file staged for a picture message (MMS), known by its id.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    #[serde(default)]
+    pub size: i64,
+    /// A thumbnail data URL for pictures; empty otherwise.
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentsResponse {
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// Files that couldn't be attached, and why.
+    #[serde(default)]
+    pub problems: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

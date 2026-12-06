@@ -66,6 +66,13 @@
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
             </intent-filter>
+            <!-- The share sheet: files and text shared to Relay open a new message. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <service
@@ -85,6 +92,11 @@
         <!-- Sent/failed results for texts Relay sends. Internal only. -->
         <receiver
             android:name="dk.madsbuch.relay.phone.SmsStatusReceiver"
+            android:exported="false" />
+
+        <!-- Sent/failed results for picture messages (MMS) Relay sends. Internal only. -->
+        <receiver
+            android:name="dk.madsbuch.relay.phone.MmsSentReceiver"
             android:exported="false" />
 
         <!-- Results of picture message (MMS) downloads. Internal only. -->

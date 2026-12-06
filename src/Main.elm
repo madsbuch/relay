@@ -179,6 +179,29 @@ type alias SmsThread =
     , loadingOlder : Bool
     , draft : String
     , sending : Bool
+    , attachments : List Attachment
+    , attaching : Bool
+    }
+
+
+{-| A file waiting to go out in a picture message (staged natively, known by its id).
+-}
+type alias Attachment =
+    { id : String
+    , name : String
+    , mime : String
+    , size : Int
+    , preview : String
+    }
+
+
+{-| A notification, a "send SMS" link or the share sheet asked to open a conversation;
+with no address, to pick who to send the shared text and files to.
+-}
+type alias Launch =
+    { address : String
+    , body : String
+    , attachments : List Attachment
     }
 
 
@@ -239,7 +262,8 @@ type alias Model =
     , signal : SignalStatus
     , confirmUnlink : Bool
     , newMessageTo : Maybe String
-    , pendingLaunch : Maybe ( String, String )
+    , pendingLaunch : Maybe Launch
+    , shareDraft : Maybe { body : String, attachments : List Attachment }
     , peopleFilter : PeopleFilter
     , search : String
     , themePref : String
@@ -297,6 +321,7 @@ init flags =
       , confirmUnlink = False
       , newMessageTo = Nothing
       , pendingLaunch = Nothing
+      , shareDraft = Nothing
       , peopleFilter = FilterAll
       , search = ""
       , themePref = flags.themePref
@@ -529,6 +554,9 @@ type Msg
     | StartNewMessage
     | SetNewMessageTo String
     | CancelNewMessage
+    | PickAttachments
+    | ReceivedAttachments Decode.Value
+    | RemoveAttachment String
     | StartThreadWith ThreadTarget
     | OpenSignalThread String
     | ToggleChannelMenu
@@ -547,7 +575,7 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing }
+            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -643,8 +671,8 @@ update msg model =
                             }
                     in
                     case model.pendingLaunch of
-                        Just ( address, body ) ->
-                            openLaunch address body { refreshed | pendingLaunch = Nothing }
+                        Just launch ->
+                            openLaunch launch { refreshed | pendingLaunch = Nothing }
                                 |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, reloadTimelineCmd ])
 
                         Nothing ->
@@ -882,7 +910,21 @@ update msg model =
                 openThread (targetForAddress model.snapshot.people convo.threadId convo.address) "" model
 
         StartThreadWith target ->
-            openThread target "" { model | newMessageTo = Nothing }
+            case model.shareDraft of
+                Just share ->
+                    case target of
+                        SignalThread _ ->
+                            -- Relay can't send files over Signal: the text goes, the files stay.
+                            openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
+                                |> Tuple.mapSecond
+                                    (\cmd -> Cmd.batch (cmd :: List.map (.id >> Ports.discardAttachment) share.attachments))
+
+                        _ ->
+                            openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
+                                |> Tuple.mapFirst (withAttachments share.attachments)
+
+                Nothing ->
+                    openThread target "" { model | newMessageTo = Nothing }
 
         CloseSmsThread ->
             goBack model
@@ -976,13 +1018,13 @@ update msg model =
 
         ReceivedLaunch value ->
             case Decode.decodeValue launchDecoder value of
-                Ok ( address, body ) ->
+                Ok launch ->
                     if List.isEmpty model.snapshot.people && model.loading then
                         -- Wait for contacts so the number can be matched to a person.
-                        ( { model | pendingLaunch = Just ( address, body ) }, Cmd.none )
+                        ( { model | pendingLaunch = Just launch }, Cmd.none )
 
                     else
-                        openLaunch address body model
+                        openLaunch launch model
 
                 Err _ ->
                     ( model, Cmd.none )
@@ -1007,7 +1049,7 @@ update msg model =
                     in
                     case to of
                         Just ( address, signalThread ) ->
-                            if String.isEmpty body || thread.sending then
+                            if (String.isEmpty body && List.isEmpty thread.attachments) || thread.sending || thread.attaching then
                                 ( model, Cmd.none )
 
                             else
@@ -1018,6 +1060,7 @@ update msg model =
                                         , ( "to", Encode.string address )
                                         , ( "signalThread", signalThread )
                                         , ( "body", Encode.string body )
+                                        , ( "attachments", Encode.list (.id >> Encode.string) thread.attachments )
                                         ]
                                     )
                                 )
@@ -1037,7 +1080,7 @@ update msg model =
                     else
                         case result of
                             Ok () ->
-                                ( { model | smsThread = Just { thread | sending = False, draft = "" } }
+                                ( { model | smsThread = Just { thread | sending = False, draft = "", attachments = [] } }
                                 , requestSmsThread thread.target Nothing
                                 )
 
@@ -1062,7 +1105,44 @@ update msg model =
             ( { model | newMessageTo = Just txt }, Cmd.none )
 
         CancelNewMessage ->
-            ( { model | newMessageTo = Nothing }, Cmd.none )
+            closeNewMessage model
+
+        PickAttachments ->
+            case model.smsThread of
+                Just thread ->
+                    ( { model | smsThread = Just { thread | attaching = True } }
+                    , Ports.pickAttachments (threadKey thread.target)
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        ReceivedAttachments value ->
+            case ( model.smsThread, Decode.decodeValue pickedDecoder value ) of
+                ( Just thread, Ok picked ) ->
+                    if threadKey thread.target /= picked.requestKey then
+                        ( model, Cmd.batch (List.map (.id >> Ports.discardAttachment) picked.attachments) )
+
+                    else
+                        ( { model
+                            | smsThread = Just { thread | attaching = False, attachments = thread.attachments ++ picked.attachments }
+                            , error =
+                                if String.isEmpty picked.problem then
+                                    model.error
+
+                                else
+                                    Just picked.problem
+                          }
+                        , Cmd.none
+                        )
+
+                _ ->
+                    ( { model | smsThread = Maybe.map (\t -> { t | attaching = False }) model.smsThread }, Cmd.none )
+
+        RemoveAttachment id ->
+            ( { model | smsThread = Maybe.map (\t -> { t | attachments = List.filter (\a -> a.id /= id) t.attachments }) model.smsThread }
+            , Ports.discardAttachment id
+            )
 
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
@@ -1244,7 +1324,7 @@ goBack model =
                 )
 
     else if model.newMessageTo /= Nothing then
-        ( { model | newMessageTo = Nothing }, Cmd.none )
+        closeNewMessage model
 
     else if model.tab /= MonitorTab then
         update (SelectTab MonitorTab) model
@@ -1290,6 +1370,7 @@ subscriptions _ =
         , Ports.onConversations ReceivedConversations
         , Ports.onSmsChanged (\_ -> SmsChanged)
         , Ports.onLaunchRequest ReceivedLaunch
+        , Ports.onAttachments ReceivedAttachments
         , Ports.onSmsSent ReceivedSmsSent
         , Ports.onSims ReceivedSims
         , Ports.onClock ClockTick
@@ -2139,27 +2220,67 @@ showThread target draft model =
                 , loadingOlder = False
                 , draft = draft
                 , sending = False
+                , attachments = []
+                , attaching = False
                 }
       }
     , requestSmsThread target Nothing
     )
 
 
+withAttachments : List Attachment -> Model -> Model
+withAttachments attachments model =
+    if List.isEmpty attachments then
+        model
+
+    else
+        { model | smsThread = Maybe.map (\t -> { t | attachments = attachments }) model.smsThread }
+
+
+{-| Closes the new-message form; files shared to Relay and not sent are let go.
+-}
+closeNewMessage : Model -> ( Model, Cmd Msg )
+closeNewMessage model =
+    ( { model | newMessageTo = Nothing, shareDraft = Nothing }
+    , case model.shareDraft of
+        Just share ->
+            Cmd.batch (List.map (.id >> Ports.discardAttachment) share.attachments)
+
+        Nothing ->
+            Cmd.none
+    )
+
+
 {-| A notification or another app asked to open the conversation with `address`.
 -}
-openLaunch : String -> String -> Model -> ( Model, Cmd Msg )
-openLaunch address body model =
-    openThread (targetForAddress model.snapshot.people 0 address)
-        body
-        { model
-            | tab = MessagesTab
-            , selectedPersonKey = Nothing
-            , smsThread = Nothing
-            , backStack = []
-            , newMessageTo = Nothing
-            , showSettings = False
-        }
-        |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.loadConversations () ])
+openLaunch : Launch -> Model -> ( Model, Cmd Msg )
+openLaunch launch model =
+    let
+        base =
+            { model
+                | tab = MessagesTab
+                , selectedPersonKey = Nothing
+                , smsThread = Nothing
+                , backStack = []
+                , newMessageTo = Nothing
+                , shareDraft = Nothing
+                , showSettings = False
+                , viewingImage = Nothing
+            }
+    in
+    if String.isEmpty (String.trim launch.address) then
+        -- Shared to Relay: pick who gets it.
+        ( { base
+            | newMessageTo = Just ""
+            , shareDraft = Just { body = launch.body, attachments = launch.attachments }
+          }
+        , Ports.loadConversations ()
+        )
+
+    else
+        openThread (targetForAddress model.snapshot.people 0 launch.address) launch.body base
+            |> Tuple.mapFirst (withAttachments launch.attachments)
+            |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.loadConversations () ])
 
 
 {-| A known person's whole conversation when the number is theirs; otherwise the
@@ -2250,11 +2371,30 @@ replyAddress model thread =
     candidate |> Maybe.andThen (\a -> phoneKey a |> Maybe.map (always a))
 
 
-launchDecoder : Decoder ( String, String )
+launchDecoder : Decoder Launch
 launchDecoder =
-    Decode.map2 Tuple.pair
-        (Decode.field "address" Decode.string)
+    Decode.map3 Launch
+        (Decode.oneOf [ Decode.field "address" Decode.string, Decode.succeed "" ])
         (Decode.oneOf [ Decode.field "body" Decode.string, Decode.succeed "" ])
+        (Decode.oneOf [ Decode.field "attachments" (Decode.list attachmentDecoder), Decode.succeed [] ])
+
+
+attachmentDecoder : Decoder Attachment
+attachmentDecoder =
+    Decode.map5 Attachment
+        (Decode.field "id" Decode.string)
+        (Decode.oneOf [ Decode.field "name" Decode.string, Decode.succeed "file" ])
+        (Decode.oneOf [ Decode.field "mime" Decode.string, Decode.succeed "" ])
+        (Decode.oneOf [ Decode.field "size" Decode.int, Decode.succeed 0 ])
+        (Decode.oneOf [ Decode.field "preview" Decode.string, Decode.succeed "" ])
+
+
+pickedDecoder : Decoder { requestKey : String, attachments : List Attachment, problem : String }
+pickedDecoder =
+    Decode.map3 (\k a p -> { requestKey = k, attachments = a, problem = p })
+        (Decode.field "request_key" Decode.string)
+        (Decode.oneOf [ Decode.field "attachments" (Decode.list attachmentDecoder), Decode.succeed [] ])
+        (Decode.oneOf [ Decode.field "problems" Decode.string, Decode.field "error" Decode.string, Decode.succeed "" ])
 
 
 sentDecoder : Decoder ( String, Result String () )
@@ -2478,30 +2618,108 @@ viewSmsComposer model thread reply perms =
 
 viewSmsForm : SmsThread -> String -> Html Msg
 viewSmsForm thread to =
-    Html.form [ class "composer", onSubmit SendSms ]
-        [ textarea
-            [ class "composer-input"
-            , placeholder ("Text " ++ to)
-            , value thread.draft
-            , onInput SetSmsDraft
-            , rows (composerRows thread.draft)
-            , spellcheck True
-            ]
-            []
-        , button
-            [ type_ "submit"
-            , class "btn-primary composer-send"
-            , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
-            ]
-            [ text
-                (if thread.sending then
-                    "…"
+    div [ class "composer-stack" ]
+        [ viewAttachments True thread.attachments
+        , Html.form [ class "composer", onSubmit SendSms ]
+            [ button
+                [ type_ "button"
+                , class "composer-attach"
+                , onClick PickAttachments
+                , disabled (thread.sending || thread.attaching)
+                , title "Attach pictures or files"
+                , attribute "aria-label" "Attach"
+                ]
+                [ text
+                    (if thread.attaching then
+                        "…"
 
-                 else
-                    "Send"
-                )
+                     else
+                        "+"
+                    )
+                ]
+            , textarea
+                [ class "composer-input"
+                , placeholder
+                    (if List.isEmpty thread.attachments then
+                        "Text " ++ to
+
+                     else
+                        "Add a message"
+                    )
+                , value thread.draft
+                , onInput SetSmsDraft
+                , rows (composerRows thread.draft)
+                , spellcheck True
+                ]
+                []
+            , button
+                [ type_ "submit"
+                , class "btn-primary composer-send"
+                , disabled
+                    (thread.sending
+                        || thread.attaching
+                        || (String.isEmpty (String.trim thread.draft) && List.isEmpty thread.attachments)
+                    )
+                ]
+                [ text
+                    (if thread.sending then
+                        "…"
+
+                     else
+                        "Send"
+                    )
+                ]
             ]
         ]
+
+
+{-| Files about to be sent: thumbnails for pictures, names for the rest.
+-}
+viewAttachments : Bool -> List Attachment -> Html Msg
+viewAttachments removable attachments =
+    if List.isEmpty attachments then
+        text ""
+
+    else
+        div [ class "attachments" ]
+            (List.map
+                (\a ->
+                    div [ class "attachment" ]
+                        [ if String.isEmpty a.preview then
+                            div [ class "attachment-file" ]
+                                [ span [ class "attachment-name" ] [ text a.name ]
+                                , span [ class "attachment-size mono" ] [ text (sizeLabel a.size) ]
+                                ]
+
+                          else
+                            img [ class "attachment-thumb", src a.preview, alt a.name ] []
+                        , if removable then
+                            button
+                                [ type_ "button"
+                                , class "attachment-remove"
+                                , onClick (RemoveAttachment a.id)
+                                , attribute "aria-label" ("Remove " ++ a.name)
+                                ]
+                                [ text "×" ]
+
+                          else
+                            text ""
+                        ]
+                )
+                attachments
+            )
+
+
+sizeLabel : Int -> String
+sizeLabel bytes =
+    if bytes >= 1024 * 1024 then
+        String.fromInt (bytes // (1024 * 1024)) ++ "." ++ String.fromInt (modBy 10 (bytes * 10 // (1024 * 1024))) ++ " MB"
+
+    else if bytes >= 1024 then
+        String.fromInt (bytes // 1024) ++ " KB"
+
+    else
+        String.fromInt bytes ++ " B"
 
 
 viewSmsNoSend : Model -> SmsThread -> String -> Permissions -> Html Msg
@@ -3180,7 +3398,7 @@ viewMessages model =
             div [ class "card section default-sms-card" ]
                 [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
                 , p [ class "person-sub wrap" ]
-                    [ text "Receive, read and reply to texts here, with notifications. Picture messages (MMS) arrive too; sending them and chat features (RCS) aren't supported yet." ]
+                    [ text "Receive, read and reply to texts here, with notifications. Picture messages (MMS) work too; chat features (RCS) aren't supported." ]
                 , if String.isEmpty perms.defaultSmsApp then
                     text ""
 
@@ -3461,8 +3679,12 @@ viewNewMessage model =
                 q =
                     String.toLower (String.trim query)
 
+                sharing =
+                    model.shareDraft |> Maybe.map .attachments |> Maybe.withDefault []
+
+                -- Files go as picture messages, which Signal chats here can't send.
                 signalMode =
-                    model.channelFilter == "signal"
+                    model.channelFilter == "signal" && List.isEmpty sharing
 
                 matches =
                     if String.isEmpty q then
@@ -3508,6 +3730,32 @@ viewNewMessage model =
                         ]
                     , button [ class "link-btn", onClick CancelNewMessage ] [ text "Cancel" ]
                     ]
+                , case model.shareDraft of
+                    Just share ->
+                        div [ class "share-draft" ]
+                            [ p [ class "composer-note" ]
+                                [ text
+                                    (case List.length share.attachments of
+                                        0 ->
+                                            "Who should get this?"
+
+                                        1 ->
+                                            "Send 1 file to:"
+
+                                        n ->
+                                            "Send " ++ String.fromInt n ++ " files to:"
+                                    )
+                                ]
+                            , viewAttachments False share.attachments
+                            , if String.isEmpty (String.trim share.body) then
+                                text ""
+
+                              else
+                                p [ class "share-text" ] [ text share.body ]
+                            ]
+
+                    Nothing ->
+                        text ""
                 , input
                     [ type_ "text"
                     , class "input"

@@ -20,7 +20,13 @@ Picture messages (MMS) show in threads: pictures above the text, tap one for ful
 screen. As default SMS app Relay downloads incoming MMS itself (Android fetches them over
 mobile data into a file Relay shares with it, `MmsDownloader.kt`), stores them in
 Android's message store and notifies; a failed download says why. Group MMS land in one
-conversation with everyone. Not supported yet: sending MMS, and RCS chat.
+conversation with everyone.
+
+Sending: the **+** beside the composer attaches pictures or files (Android's picker). Relay
+shrinks pictures to the carrier's MMS size limit (often 300 KB-1 MB), sends other files as
+they are if they fit, and says so when they don't (`MmsSender.kt`). Relay is also a share
+target: share pictures, files or text to Relay from any app and pick who gets them under
+**New message**. Not supported: RCS chat, and files over Signal (the text is kept).
 
 On a dual-SIM phone, pick the SIM texts leave from under the composer ("Send from"; Relay
 asks to read the phone state to list the SIMs). The pick is kept. With none picked, Relay
