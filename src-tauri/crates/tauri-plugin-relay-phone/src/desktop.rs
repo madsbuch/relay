@@ -285,6 +285,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(AttachmentsResponse::default())
     }
 
+    pub async fn set_signal_linking(&self, _active: bool) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn discard_attachment(&self, _id: &str) -> crate::Result<()> {
         Ok(())
     }

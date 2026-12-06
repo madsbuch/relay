@@ -95,6 +95,11 @@ class SendMmsArgs {
 }
 
 @InvokeArg
+class ActiveArgs {
+    var active: Boolean = false
+}
+
+@InvokeArg
 class AttachmentArgs {
     lateinit var id: String
 }
@@ -428,6 +433,14 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("attachments", list).put("problems", problems.joinToString("; ")))
             }
         }
+    }
+
+    /** Keeps Relay awake while Signal links ([SignalLinkService]). */
+    @Command
+    fun setSignalLinking(invoke: Invoke) {
+        val args = invoke.parseArgs(ActiveArgs::class.java)
+        SignalLinkService.setActive(activity.applicationContext, args.active)
+        invoke.resolve()
     }
 
     /** Forgets a staged file removed from the composer. */

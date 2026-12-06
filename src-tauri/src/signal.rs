@@ -150,6 +150,31 @@ fn set_status(app: &AppHandle, status: &Arc<Mutex<SignalStatus>>, f: impl FnOnce
     notify_ui(app);
 }
 
+/// Link codes shown in a row before giving up: each lasts until Signal's server closes
+/// its connection (a few minutes), so this is roughly how long the code stays on screen.
+const MAX_LINK_CODES: u32 = 6;
+
+/// The link code's connection closed with no scan: the code expired (or the network
+/// dropped). Anything else (a refused link, a network error at the start) is a real error.
+fn code_expired<E: std::error::Error>(e: &presage::Error<E>) -> bool {
+    use presage::libsignal_service::provisioning::ProvisioningError as P;
+    matches!(
+        e,
+        presage::Error::NoProvisioningMessageReceived
+            | presage::Error::ProvisioningError(P::MissingMessage | P::WsClosing | P::WsError { .. })
+    )
+}
+
+/// Keeps the app awake on Android while linking: the code is scanned in Signal, with Relay
+/// in the background, where Android would otherwise freeze it and drop the connection.
+fn keep_awake(app: &AppHandle, active: bool) {
+    use tauri_plugin_relay_phone::RelayPhoneExt;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = app.relay_phone().set_signal_linking(active).await;
+    });
+}
+
 fn with_db<T>(app: &AppHandle, f: impl FnOnce(&mut diesel::SqliteConnection) -> Result<T, String>) -> Result<T, String> {
     let state = app.state::<AppState>();
     let mut conn = state.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
@@ -225,6 +250,7 @@ async fn worker(
             Command::CancelLink => {
                 if let Some(task) = w.linking.borrow_mut().take() {
                     task.abort();
+                    keep_awake(&app, false);
                 }
                 if w.client.borrow().is_none() {
                     set_status(&app, &status, |s| *s = SignalStatus { state: "off".into(), ..Default::default() });
@@ -276,30 +302,28 @@ impl Worker {
         set_status(&self.app, &self.status, |s| {
             *s = SignalStatus { state: "linking".into(), ..Default::default() }
         });
+        keep_awake(&self.app, true);
         let w = self.clone();
         let task = spawn_local(async move {
-            let (url_tx, url_rx) = fut_oneshot::channel::<url::Url>();
-            let show_url = async {
-                if let Ok(url) = url_rx.await {
-                    let url = url.to_string();
-                    let qr = qr_data_url(&url);
-                    set_status(&w.app, &w.status, |s| {
-                        s.link_url = Some(url);
-                        s.link_qr = qr;
-                    });
+            let mut attempt = 0;
+            let result = loop {
+                attempt += 1;
+                let result = w.link_once().await;
+                match &result {
+                    // The code's connection closed before the phone scanned it (it expired,
+                    // or the network dropped): show a fresh code, as Signal Desktop does.
+                    Err(e) if code_expired(e) && attempt < MAX_LINK_CODES => {
+                        set_status(&w.app, &w.status, |s| {
+                            s.link_url = None;
+                            s.link_qr = None;
+                        });
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    _ => break result,
                 }
             };
-            let (result, ()) = future::join(
-                Manager::link_secondary_device(
-                    w.store.clone(),
-                    SignalServers::Production,
-                    DEVICE_NAME.into(),
-                    url_tx,
-                ),
-                show_url,
-            )
-            .await;
             w.linking.borrow_mut().take();
+            keep_awake(&w.app, false);
             match result {
                 Ok(client) => {
                     // Linking already synced contacts and groups from Signal's storage.
@@ -309,13 +333,43 @@ impl Worker {
                 Err(e) => set_status(&w.app, &w.status, |s| {
                     *s = SignalStatus {
                         state: "error".into(),
-                        error: Some(format!("Linking failed: {e}")),
+                        error: Some(if code_expired(&e) {
+                            "The link code expired before Signal scanned it. Try again, and scan within a few minutes.".into()
+                        } else {
+                            format!("Linking failed: {e}")
+                        }),
                         ..Default::default()
                     }
                 }),
             }
         });
         *self.linking.borrow_mut() = Some(task);
+    }
+
+    /// One link code: shows it, and waits for the phone to scan it.
+    async fn link_once(self: &Rc<Self>) -> Result<Client, presage::Error<<SqliteStore as Store>::Error>> {
+        let (url_tx, url_rx) = fut_oneshot::channel::<url::Url>();
+        let show_url = async {
+            if let Ok(url) = url_rx.await {
+                let url = url.to_string();
+                let qr = qr_data_url(&url);
+                set_status(&self.app, &self.status, |s| {
+                    s.link_url = Some(url);
+                    s.link_qr = qr;
+                });
+            }
+        };
+        let (result, ()) = future::join(
+            Manager::link_secondary_device(
+                self.store.clone(),
+                SignalServers::Production,
+                DEVICE_NAME.into(),
+                url_tx,
+            ),
+            show_url,
+        )
+        .await;
+        result
     }
 
     async fn unlink(&self) -> Result<(), String> {
@@ -794,6 +848,32 @@ mod live {
             println!("link url: {}", &url.as_str()[..40.min(url.as_str().len())]);
             assert_eq!(url.scheme(), "sgnl");
             assert!(qr_data_url(url.as_str()).is_some());
+        });
+    }
+
+    /// How long Signal's server keeps an unscanned link code open. Takes minutes:
+    /// `cargo test signal_link_code_lifetime -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn signal_link_code_lifetime() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            let dir = std::env::temp_dir().join(format!("relay-signal-life-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = SqliteStore::open(&format!("sqlite://{}", dir.join(STORE_FILE).display()), OnNewIdentity::Trust)
+                .await
+                .unwrap();
+            let (tx, rx) = fut_oneshot::channel::<url::Url>();
+            let started = std::time::Instant::now();
+            let link = spawn_local(Manager::link_secondary_device(store, SignalServers::Production, DEVICE_NAME.into(), tx));
+            rx.await.expect("no url");
+            println!("code after {:?}", started.elapsed());
+            match tokio::time::timeout(Duration::from_secs(900), link).await {
+                Ok(Ok(Err(e))) => println!("closed after {:?}: {e} (expired: {})", started.elapsed(), code_expired(&e)),
+                Ok(other) => println!("ended after {:?}: {:?}", started.elapsed(), other.map(|r| r.map(|_| ()))),
+                Err(_) => println!("still open after 15 minutes"),
+            }
         });
     }
 }

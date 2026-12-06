@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Brings the to-do notification back after a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Keeps Relay awake while Signal links (SignalLinkService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application>
         <!-- Lets the share sheet read images Relay shares (the Signal link code), and Android
@@ -93,6 +96,12 @@
         <receiver
             android:name="dk.madsbuch.relay.phone.SmsStatusReceiver"
             android:exported="false" />
+
+        <!-- Keeps Relay awake while Signal links: you scan the code in Signal meanwhile. -->
+        <service
+            android:name="dk.madsbuch.relay.phone.SignalLinkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Sent/failed results for picture messages (MMS) Relay sends. Internal only. -->
         <receiver

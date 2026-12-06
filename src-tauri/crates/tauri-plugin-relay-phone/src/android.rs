@@ -98,6 +98,11 @@ impl<R: Runtime> RelayPhone<R> {
         self.call("pickAttachments", ()).await
     }
 
+    pub async fn set_signal_linking(&self, active: bool) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("setSignalLinking", json!({ "active": active })).await?;
+        Ok(())
+    }
+
     pub async fn discard_attachment(&self, id: &str) -> crate::Result<()> {
         let _: serde_json::Value = self.call("discardAttachment", json!({ "id": id })).await?;
         Ok(())
