@@ -147,22 +147,39 @@ async fn get_sms_thread(
 }
 
 #[tauri::command]
-async fn list_conversations(app: AppHandle) -> Result<Vec<ConversationDto>, String> {
+async fn list_conversations(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ConversationDto>, String> {
     let conversations = app
         .relay_phone()
         .conversations(CONVERSATION_LIMIT)
         .await
         .map_err(|e| e.to_string())?;
+    let marks = {
+        let mut conn = lock_db(&state)?;
+        db::sms_read_marks(&mut conn)?
+    };
     Ok(conversations
         .into_iter()
-        .map(|c| ConversationDto {
-            thread_id: c.thread_id,
-            address: c.address,
-            at: c.at,
-            direction: c.direction,
-            status: c.status,
-            snippet: c.snippet,
-            unread: c.unread,
+        .map(|c| {
+            // Unread on the phone, less what was read in Relay (when it isn't the
+            // default SMS app, Android keeps no read state for it).
+            let unread = match marks.get(&db::sms_address_key(&c.address)) {
+                Some(&read_at) if !c.unread_at.is_empty() => {
+                    c.unread_at.iter().filter(|&&at| at > read_at).count() as i64
+                }
+                _ => c.unread,
+            };
+            ConversationDto {
+                thread_id: c.thread_id,
+                address: c.address,
+                at: c.at,
+                direction: c.direction,
+                status: c.status,
+                snippet: c.snippet,
+                unread,
+            }
         })
         .collect())
 }
@@ -176,7 +193,12 @@ async fn mark_sms_read(
     address: Option<String>,
 ) -> Result<(), String> {
     let phones = thread_phones(&state, lookup_key.as_deref(), address.as_deref())?;
+    {
+        let mut conn = lock_db(&state)?;
+        db::mark_sms_read(&mut conn, &phones, db::now_ms())?;
+    }
     let thread_id = if lookup_key.is_some() { None } else { thread_id };
+    // Also store it on the phone, which Android allows only the default SMS app.
     app.relay_phone()
         .mark_read(phones, thread_id)
         .await

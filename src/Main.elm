@@ -769,6 +769,12 @@ update msg model =
                                 ( { model
                                     | smsThread = Just (mergeSmsPage page thread)
                                     , nowLocal = decodeNowLocal value model.nowLocal
+                                    , conversations =
+                                        if page.before == Nothing then
+                                            markConversationsRead model thread.target model.conversations
+
+                                        else
+                                            model.conversations
                                   }
                                 , if hasUnread && page.before == Nothing then
                                     Ports.markSmsRead (targetArgs thread.target)
@@ -1748,6 +1754,41 @@ threadKey target =
             "t:" ++ String.fromInt threadId ++ ":" ++ address
 
 
+{-| Clear the unread count of the conversations an opened thread covers, so the
+list and the dock badge agree before the next reload.
+-}
+markConversationsRead : Model -> ThreadTarget -> List Conversation -> List Conversation
+markConversationsRead model target conversations =
+    let
+        covers convo =
+            case target of
+                PersonThread key ->
+                    case findPerson key model.snapshot.people of
+                        Just person ->
+                            case phoneKey convo.address of
+                                Just k ->
+                                    List.member k (List.filterMap phoneKey person.phones)
+
+                                Nothing ->
+                                    False
+
+                        Nothing ->
+                            False
+
+                ConversationThread threadId address ->
+                    (threadId > 0 && convo.threadId == threadId) || convo.address == address
+    in
+    List.map
+        (\convo ->
+            if covers convo then
+                { convo | unread = 0 }
+
+            else
+                convo
+        )
+        conversations
+
+
 {-| Arguments naming a thread for the backend (get_sms_thread, mark_sms_read).
 -}
 targetArgs : ThreadTarget -> Encode.Value
@@ -2502,9 +2543,17 @@ viewDock model =
                     )
                 , onClick (SelectTab tab)
                 ]
-                [ text label
+                [ span [ class "dock-label" ] [ text label ]
                 , if badge > 0 then
-                    span [ class "dock-badge mono" ] [ text (String.fromInt badge) ]
+                    span [ class "dock-badge mono" ]
+                        [ text
+                            (if badge > 99 then
+                                "99+"
+
+                             else
+                                String.fromInt badge
+                            )
+                        ]
 
                   else
                     text ""
@@ -2728,6 +2777,9 @@ conversationTime nowLocal atLocal =
     in
     if days == 0 then
         clockTime atLocal
+
+    else if days == 1 then
+        "Yesterday"
 
     else if days < 7 then
         String.left 3 (dayLabel nowLocal atLocal)

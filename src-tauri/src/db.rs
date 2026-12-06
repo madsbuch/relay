@@ -13,7 +13,9 @@ use crate::models::{
     NewTagRow, NewTouchpointRow, PersonRow, PersonSummaryDto, PersonTagRow, ReminderDto,
     ReminderRow, TagRow, TimelineEventDto, TouchpointRow,
 };
-use crate::schema::{cadence_presets, people, person_tags, reminders, tags, touchpoints};
+use crate::schema::{
+    cadence_presets, people, person_tags, reminders, sms_read_marks, tags, touchpoints,
+};
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 pub const FILE_NAME: &str = "relay.sqlite";
@@ -42,6 +44,38 @@ fn phone_suffix(raw: &str) -> Option<String> {
     }
     let start = digits.len().saturating_sub(7);
     Some(digits[start..].to_string())
+}
+
+/// Key for a conversation's read mark: the number's last 7 digits, or the sender's
+/// name for senders without a number.
+pub fn sms_address_key(address: &str) -> String {
+    phone_suffix(address).unwrap_or_else(|| format!("@{}", address.trim().to_lowercase()))
+}
+
+/// Remember that the conversations with these addresses were read up to `at`.
+pub fn mark_sms_read(conn: &mut SqliteConnection, addresses: &[String], at: i64) -> DbResult<()> {
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        for address in addresses {
+            let key = sms_address_key(address);
+            diesel::insert_into(sms_read_marks::table)
+                .values((sms_read_marks::address_key.eq(&key), sms_read_marks::read_at.eq(at)))
+                .on_conflict(sms_read_marks::address_key)
+                .do_update()
+                .set(sms_read_marks::read_at.eq(at))
+                .execute(tx)?;
+        }
+        Ok(())
+    })
+    .map_err(err)
+}
+
+pub fn sms_read_marks(conn: &mut SqliteConnection) -> DbResult<HashMap<String, i64>> {
+    Ok(sms_read_marks::table
+        .select((sms_read_marks::address_key, sms_read_marks::read_at))
+        .load::<(String, i64)>(conn)
+        .map_err(err)?
+        .into_iter()
+        .collect())
 }
 
 pub fn open(path: &Path) -> DbResult<SqliteConnection> {

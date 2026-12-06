@@ -15,18 +15,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
 dependencies = [
  "crypto-common 0.2.2",
- "inout 0.2.6",
-]
-
-[[package]]
-name = "aes"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
-dependencies = [
- "cfg-if",
- "cipher 0.4.4",
- "cpufeatures 0.2.17",
+ "inout",
 ]
 
 [[package]]
@@ -35,7 +24,7 @@ version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
- "cipher 0.5.2",
+ "cipher",
  "cpubits",
  "cpufeatures 0.3.1",
  "zeroize",
@@ -48,8 +37,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
 dependencies = [
  "aead",
- "aes 0.9.4",
- "cipher 0.5.2",
+ "aes",
+ "cipher",
  "ctr",
  "ctutils",
  "ghash",
@@ -62,8 +51,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902"
 dependencies = [
  "aead",
- "aes 0.9.4",
- "cipher 0.5.2",
+ "aes",
+ "cipher",
  "ctr",
  "ctutils",
  "polyval",
@@ -356,15 +345,6 @@ dependencies = [
 
 [[package]]
 name = "block-padding"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
-dependencies = [
- "generic-array",
-]
-
-[[package]]
-name = "block-padding"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
@@ -507,20 +487,11 @@ dependencies = [
 
 [[package]]
 name = "cbc"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
-dependencies = [
- "cipher 0.4.4",
-]
-
-[[package]]
-name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
 dependencies = [
- "cipher 0.5.2",
+ "cipher",
 ]
 
 [[package]]
@@ -610,23 +581,13 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
-dependencies = [
- "crypto-common 0.1.7",
- "inout 0.1.4",
-]
-
-[[package]]
-name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
- "inout 0.2.6",
+ "inout",
  "zeroize",
 ]
 
@@ -957,7 +918,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
 dependencies = [
- "cipher 0.5.2",
+ "cipher",
 ]
 
 [[package]]
@@ -2159,16 +2120,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -2542,21 +2494,11 @@ dependencies = [
 
 [[package]]
 name = "inout"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
-dependencies = [
- "block-padding 0.3.3",
- "generic-array",
-]
-
-[[package]]
-name = "inout"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
- "block-padding 0.4.2",
+ "block-padding",
  "hybrid-array",
 ]
 
@@ -3020,13 +2962,13 @@ name = "libsignal-account-keys"
 version = "0.1.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.108.2#956e1cab1d68291c92f2fcca3c29ec6c3b367e28"
 dependencies = [
- "aes 0.9.4",
+ "aes",
  "argon2",
- "cbc 0.2.1",
+ "cbc",
  "derive_more",
  "displaydoc",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "libsignal-core",
  "libsignal-protocol",
  "partial-default",
@@ -3036,7 +2978,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_core 0.9.5",
  "serde",
- "sha2 0.11.3",
+ "sha2",
  "static_assertions",
  "subtle",
  "thiserror 2.0.21",
@@ -3054,7 +2996,7 @@ dependencies = [
  "libsignal-debug",
  "log",
  "rand 0.9.5",
- "sha2 0.11.3",
+ "sha2",
  "subtle",
  "thiserror 2.0.21",
  "uuid",
@@ -3091,7 +3033,7 @@ name = "libsignal-protocol"
 version = "0.1.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.108.2#956e1cab1d68291c92f2fcca3c29ec6c3b367e28"
 dependencies = [
- "aes 0.9.4",
+ "aes",
  "aes-gcm-siv",
  "assert_matches",
  "async-trait",
@@ -3104,7 +3046,7 @@ dependencies = [
  "displaydoc",
  "hex",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "libcrux-ml-kem",
@@ -3116,7 +3058,7 @@ dependencies = [
  "rand 0.9.5",
  "rayon",
  "serde",
- "sha2 0.11.3",
+ "sha2",
  "signal-crypto",
  "spqr",
  "subtle",
@@ -3130,20 +3072,20 @@ name = "libsignal-service"
 version = "0.1.0"
 source = "git+https://github.com/whisperfish/libsignal-service-rs?rev=bd40cb49a66c770c27f9f41fd3df029d068de025#bd40cb49a66c770c27f9f41fd3df029d068de025"
 dependencies = [
- "aes 0.9.4",
+ "aes",
  "aes-gcm",
  "async-trait",
  "base64 0.22.1",
  "bincode",
  "bytes",
- "cbc 0.2.1",
+ "cbc",
  "chrono",
  "ctr",
  "derive_more",
  "futures",
  "hex",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "libsignal-account-keys",
  "libsignal-core",
  "libsignal-net-grpc",
@@ -3157,7 +3099,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "signal-crypto",
  "thiserror 2.0.21",
  "tokio",
@@ -3173,12 +3115,11 @@ dependencies = [
 [[package]]
 name = "libsqlite3-sys"
 version = "0.36.0"
-source = "git+https://github.com/whisperfish/rusqlite?rev=2a42b3354c9194700d08aa070f70a131a470e7dc#2a42b3354c9194700d08aa070f70a131a470e7dc"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95b4103cffefa72eb8428cb6b47d6627161e51c2739fc5e3b734584157bc642a"
 dependencies = [
- "bindgen",
  "cc",
  "pkg-config",
- "sqlcipher-crypto-provider",
  "vcpkg",
 ]
 
@@ -3820,16 +3761,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
-name = "pbkdf2"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
-dependencies = [
- "digest 0.10.7",
- "hmac 0.12.1",
-]
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4036,8 +3967,8 @@ version = "0.7.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.108.2#956e1cab1d68291c92f2fcca3c29ec6c3b367e28"
 dependencies = [
  "curve25519-dalek",
- "hmac 0.13.0",
- "sha2 0.11.3",
+ "hmac",
+ "sha2",
 ]
 
 [[package]]
@@ -4130,7 +4061,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4609,6 +4540,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sqlx",
  "tauri",
  "tauri-build",
  "tauri-plugin-relay-phone",
@@ -5166,17 +5098,6 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
@@ -5203,14 +5124,14 @@ name = "signal-crypto"
 version = "0.1.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.108.2#956e1cab1d68291c92f2fcca3c29ec6c3b367e28"
 dependencies = [
- "aes 0.9.4",
- "cbc 0.2.1",
+ "aes",
+ "cbc",
  "ctr",
  "derive_more",
  "displaydoc",
  "ghash",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "hpke-rs",
  "hpke-rs-crypto",
  "libsignal-core",
@@ -5218,7 +5139,7 @@ dependencies = [
  "rand_chacha",
  "rand_core 0.9.5",
  "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha2",
  "subtle",
  "thiserror 2.0.21",
  "zeroize",
@@ -5356,23 +5277,9 @@ dependencies = [
  "prost-build",
  "rand 0.9.5",
  "rand_core 0.9.5",
- "sha2 0.11.3",
+ "sha2",
  "sorted-vec",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sqlcipher-crypto-provider"
-version = "0.1.0"
-source = "git+https://github.com/whisperfish/rusqlite?rev=2a42b3354c9194700d08aa070f70a131a470e7dc#2a42b3354c9194700d08aa070f70a131a470e7dc"
-dependencies = [
- "aes 0.8.4",
- "cbc 0.1.2",
- "hmac 0.12.1",
- "pbkdf2",
- "rand 0.10.4",
- "sha1 0.10.7",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5430,7 +5337,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "smallvec",
  "thiserror 2.0.21",
  "tokio",
@@ -5468,7 +5375,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "sqlx-core",
  "sqlx-mysql",
  "sqlx-postgres",
@@ -5500,7 +5407,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha2",
  "sqlx-core",
  "thiserror 2.0.21",
  "tracing",
@@ -5526,7 +5433,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "itoa",
  "log",
  "md-5",
@@ -5534,7 +5441,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -5946,7 +5853,7 @@ dependencies = [
  "quote",
  "semver",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "syn 2.0.119",
  "tauri-utils",
  "thiserror 2.0.21",
@@ -6642,13 +6549,13 @@ dependencies = [
  "curve25519-dalek",
  "displaydoc",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "log",
  "poksho",
  "prost",
  "prost-build",
  "rand 0.9.5",
- "sha2 0.11.3",
+ "sha2",
  "signal-crypto",
  "subtle",
  "thiserror 2.0.21",
@@ -7391,7 +7298,7 @@ dependencies = [
  "objc2-web-kit",
  "percent-encoding",
  "raw-window-handle",
- "sha2 0.11.3",
+ "sha2",
  "soup3",
  "tao-macros",
  "thiserror 2.0.21",
@@ -7567,7 +7474,7 @@ dependencies = [
  "poksho",
  "rayon",
  "serde",
- "sha2 0.11.3",
+ "sha2",
  "subtle",
  "thiserror 2.0.21",
 ]
@@ -7577,7 +7484,7 @@ name = "zkgroup"
 version = "0.9.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.108.2#956e1cab1d68291c92f2fcca3c29ec6c3b367e28"
 dependencies = [
- "aes 0.9.4",
+ "aes",
  "aes-gcm-siv",
  "bincode",
  "const-str",
@@ -7595,7 +7502,7 @@ dependencies = [
  "rayon",
  "serde",
  "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha2",
  "static_assertions",
  "subtle",
  "thiserror 2.0.21",

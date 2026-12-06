@@ -91,6 +91,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    sms_read_marks (address_key) {
+        address_key -> Text,
+        read_at -> BigInt,
+    }
+}
+
+diesel::table! {
     tags (id) {
         id -> Integer,
         name -> Text,
@@ -125,6 +132,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     people,
     person_tags,
     reminders,
+    sms_read_marks,
     tags,
     touchpoints,
 );

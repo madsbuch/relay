@@ -20,13 +20,14 @@ serde_json = "1"
 diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
 # SQLite compiled into the app so desktop and Android share the exact same version.
-# It is SQLCipher (a superset of SQLite) with its crypto implemented in Rust, as the
-# Signal store needs encryption and this avoids building OpenSSL for Android. Pinned
-# to 0.36 and patched below to match presage-store-sqlite; Diesel accepts it.
-libsqlite3-sys = { version = "0.36", features = ["bundled-sqlcipher-custom-crypto"] }
+# Pinned to 0.36, the version sqlx (the Signal store) links; Diesel accepts it.
+libsqlite3-sys = { version = "0.36", features = ["bundled"] }
 # Signal, as a linked device (like Signal Desktop). Unofficial client libraries.
 presage = { git = "https://github.com/whisperfish/presage", rev = "529da9b" }
-presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "529da9b", default-features = false, features = ["unbundled-sqlcipher"] }
+# Without SQLCipher: its fork does not build for ARM, and a key kept beside the database
+# in the app's private storage would add nothing. Android encrypts that storage at rest.
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "529da9b", default-features = false }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 futures = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
@@ -40,6 +41,3 @@ opt-level = 3
 panic = "abort"
 strip = true
 
-[patch.crates-io]
-# presage-store-sqlite's fork, which adds the Rust crypto provider for SQLCipher.
-libsqlite3-sys = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }

@@ -11,6 +11,7 @@ import app.tauri.plugin.JSObject
 internal object Channels {
     private const val HISTORY_LIMIT = 200
     private const val LATEST_MAX_ROWS = 40_000
+    private const val UNREAD_MAX = 200
     private const val LATEST_WINDOW_MS = 2L * 365 * 24 * 60 * 60 * 1000
 
     private fun digits(number: String): String = number.filter { it.isDigit() }
@@ -194,7 +195,10 @@ internal object Channels {
 
     /** Latest message per Android conversation, newest first, with unread counts. */
     fun conversations(resolver: ContentResolver, limit: Int): JSArray {
-        class Entry(val obj: JSObject, var unread: Int)
+        // unreadAt: when each unread incoming message arrived (newest first, capped), so
+        // Relay can discount the ones it has already shown: Android only lets the default
+        // SMS app store read state.
+        class Entry(val obj: JSObject, val unreadAt: MutableList<Long>)
 
         val byThread = LinkedHashMap<Long, Entry>()
         resolver.query(
@@ -211,7 +215,9 @@ internal object Channels {
                 val unreadIncoming = type == Sms.MESSAGE_TYPE_INBOX && cursor.getInt(5) == 0
                 val existing = byThread[threadId]
                 if (existing != null) {
-                    if (unreadIncoming) existing.unread++
+                    if (unreadIncoming && existing.unreadAt.size < UNREAD_MAX) {
+                        existing.unreadAt.add(cursor.getLong(2))
+                    }
                     continue
                 }
                 if (byThread.size >= limit) continue
@@ -230,14 +236,16 @@ internal object Channels {
                         .put("direction", direction)
                         .put("status", status)
                         .put("snippet", cursor.getString(4) ?: ""),
-                    if (unreadIncoming) 1 else 0,
+                    if (unreadIncoming) mutableListOf(cursor.getLong(2)) else mutableListOf(),
                 )
             }
         }
 
         val result = JSArray()
         for (entry in byThread.values) {
-            result.put(entry.obj.put("unread", entry.unread))
+            val unreadAt = JSArray()
+            entry.unreadAt.forEach { unreadAt.put(it) }
+            result.put(entry.obj.put("unread", entry.unreadAt.size).put("unreadAt", unreadAt))
         }
         return result
     }

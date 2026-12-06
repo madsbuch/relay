@@ -101,6 +101,9 @@ pub struct Conversation {
     pub status: String,
     pub snippet: String,
     pub unread: i64,
+    /// When each unread incoming message arrived, newest first (capped).
+    #[serde(default)]
+    pub unread_at: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

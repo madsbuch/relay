@@ -227,6 +227,11 @@ impl<R: Runtime> RelayPhone<R> {
                 status: if last.outgoing { "sent" } else { "received" }.into(),
                 snippet: last.body.into(),
                 unread,
+                unread_at: if unread > 0 {
+                    vec![now - last.minutes_ago * 60_000]
+                } else {
+                    vec![]
+                },
             }
         };
         let mut list = vec![
