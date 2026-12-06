@@ -45,8 +45,11 @@
   --radius-lg: 24px;
   --radius-pill: 999px;
   --shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.65);
-  --safe-top: env(safe-area-inset-top, 14px);
-  --safe-bottom: env(safe-area-inset-bottom, 14px);
+  /* --inset-* come from Android (WindowInsetsBridge.kt); env() covers other platforms. */
+  --safe-top: var(--inset-top, env(safe-area-inset-top, 14px));
+  --safe-bottom: var(--inset-bottom, env(safe-area-inset-bottom, 14px));
+  --safe-left: var(--inset-left, env(safe-area-inset-left, 0px));
+  --safe-right: var(--inset-right, env(safe-area-inset-right, 0px));
 }
 
 :root[data-theme="light"] {
@@ -248,6 +251,18 @@ select {
   height: 100%;
   max-width: 680px;
   margin: 0 auto;
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  box-sizing: border-box;
+}
+
+/* The dock sits on the keyboard otherwise, and the list padding for it is wasted. */
+.keyboard-open .dock {
+  display: none;
+}
+
+.keyboard-open .scroll-body {
+  padding-bottom: 18px;
 }
 
 .topbar {
@@ -1174,6 +1189,14 @@ select {
   flex-direction: column;
   gap: 16px;
   box-shadow: var(--shadow-lg);
+  /* Stays below the status bar when the keyboard shortens the page; scrolls instead. */
+  max-height: calc(100% - var(--safe-top) - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet > * {
+  flex-shrink: 0;
 }
 
 .sheet-handle {

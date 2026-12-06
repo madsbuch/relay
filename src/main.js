@@ -2,6 +2,26 @@ import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
 import { Elm } from "./elm-compiled.js";
 
+// Android reports the status bar, navigation bar and keyboard sizes here
+// (WindowInsetsBridge.kt). The WebView itself ends at the top of the keyboard.
+window.__relayApplyInsets = (insets) => {
+  const root = document.documentElement;
+  for (const side of ["top", "bottom", "left", "right"]) {
+    root.style.setProperty(`--inset-${side}`, `${insets[side]}px`);
+  }
+  root.style.setProperty("--keyboard", `${insets.keyboard}px`);
+  const opening = insets.keyboard > 0 && !root.classList.contains("keyboard-open");
+  root.classList.toggle("keyboard-open", insets.keyboard > 0);
+  if (opening) {
+    // The viewport just got shorter: keep the field being typed in on screen.
+    requestAnimationFrame(() => {
+      const field = document.activeElement;
+      if (field && field !== document.body) field.scrollIntoView({ block: "nearest" });
+    });
+  }
+};
+if (window.__relayInsets) window.__relayApplyInsets(window.__relayInsets);
+
 function readThemePref() {
   try {
     return localStorage.getItem("relay.theme") || "system";

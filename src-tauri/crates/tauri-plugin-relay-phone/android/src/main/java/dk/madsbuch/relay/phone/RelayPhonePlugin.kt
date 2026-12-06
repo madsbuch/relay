@@ -132,6 +132,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     override fun load(webView: WebView) {
         RelayEvents.attach(webView)
         RelayEvents.handleIntent(activity.intent)
+        WindowInsetsBridge.attach(activity, webView)
     }
 
     override fun onNewIntent(intent: Intent) {
