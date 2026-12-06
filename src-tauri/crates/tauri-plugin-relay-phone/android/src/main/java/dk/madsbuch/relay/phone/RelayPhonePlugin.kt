@@ -126,6 +126,11 @@ class ChatReplyArgs {
 }
 
 @InvokeArg
+class OpenSignalArgs {
+    var phone: String = ""
+}
+
+@InvokeArg
 class SystemBarsArgs {
     var dark: Boolean = true
     var color: String = "#030404"
@@ -592,6 +597,36 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("Could not open settings: ${e.message}")
             }
         }
+    }
+
+    /**
+     * Opens Signal's own app: the chat with [OpenSignalArgs.phone] through a signal.me
+     * link (Signal looks the number up), or Signal's chat list for groups and contacts
+     * whose number Relay doesn't know.
+     */
+    @Command
+    fun openSignal(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenSignalArgs::class.java)
+        val signal = "org.thoughtcrime.securesms"
+        val digits = args.phone.filter { it.isDigit() }
+        if (digits.length >= 6 && args.phone.trim().startsWith("+")) {
+            try {
+                activity.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://signal.me/#p/+$digits")).setPackage(signal),
+                )
+                invoke.resolve()
+                return
+            } catch (_: Exception) {
+                // An old Signal without signal.me links: open the app instead.
+            }
+        }
+        val launch = activity.packageManager.getLaunchIntentForPackage(signal)
+        if (launch == null) {
+            invoke.reject("Signal isn't installed on this phone")
+            return
+        }
+        activity.startActivity(launch)
+        invoke.resolve()
     }
 
     /** Relay's App info page, where Android 13+ hides "Allow restricted settings". */

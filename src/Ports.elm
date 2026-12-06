@@ -8,6 +8,7 @@ port module Ports exposing
     , openAppInfo
     , openChat
     , openChatAccess
+    , openSignalChat
     , loadTimeline
     , logTouchpoint
     , onError
@@ -228,3 +229,8 @@ port openChatAccess : () -> Cmd msg
 {-| Relay's App info page (Android 13+: "Allow restricted settings").
 -}
 port openAppInfo : () -> Cmd msg
+
+
+{-| Opens a Signal chat (by thread key) in Signal's own app.
+-}
+port openSignalChat : String -> Cmd msg

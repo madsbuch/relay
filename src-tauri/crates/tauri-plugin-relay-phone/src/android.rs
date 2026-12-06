@@ -159,6 +159,12 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    /// Opens Signal: the chat with `phone` (E.164) when given, else the app.
+    pub async fn open_signal(&self, phone: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("openSignal", json!({ "phone": phone })).await?;
+        Ok(())
+    }
+
     pub async fn open_app_info(&self) -> crate::Result<()> {
         let _: serde_json::Value = self.call("openAppInfo", ()).await?;
         Ok(())

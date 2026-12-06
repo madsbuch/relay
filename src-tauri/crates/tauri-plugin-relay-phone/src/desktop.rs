@@ -330,6 +330,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn open_signal(&self, _phone: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn open_app_info(&self) -> crate::Result<()> {
         Ok(())
     }

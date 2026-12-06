@@ -129,7 +129,6 @@ or one Android conversation, by thread id (0 when there are no messages yet) and
 type ThreadTarget
     = PersonThread String
     | ConversationThread Int String
-    | SignalThread String
       -- A WhatsApp or Messenger chat seen in notifications: channel, thread key.
     | ChatThread String String
 
@@ -576,7 +575,7 @@ type Msg
     | ReceivedAttachments Decode.Value
     | RemoveAttachment String
     | StartThreadWith ThreadTarget
-    | OpenSignalThread String
+    | OpenSignalChat String
     | OpenChat String String
     | OpenChatAccess
     | OpenAppInfo
@@ -936,7 +935,7 @@ update msg model =
 
         OpenConversation convo ->
             if convo.channel == "signal" then
-                openThread (SignalThread convo.threadKey) "" model
+                update (OpenSignalChat convo.threadKey) model
 
             else if isChatChannel convo.channel then
                 openThread (ChatThread convo.channel convo.threadKey) "" model
@@ -957,7 +956,7 @@ update msg model =
                                 |> Tuple.mapFirst (withAttachments share.attachments)
 
                         _ ->
-                            -- Relay can't send files over Signal or chat apps: the text goes, the files stay.
+                            -- Relay can't send files through chat apps: the text goes, the files stay.
                             openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
                                 |> Tuple.mapSecond
                                     (\cmd -> Cmd.batch (cmd :: List.map (.id >> Ports.discardAttachment) share.attachments))
@@ -1080,9 +1079,6 @@ update msg model =
 
                         to =
                             case thread.target of
-                                SignalThread key ->
-                                    Just ( "", Encode.string key )
-
                                 ChatThread _ _ ->
                                     Just ( "", Encode.null )
 
@@ -1090,7 +1086,7 @@ update msg model =
                                     replyAddress model thread |> Maybe.map (\a -> ( a, Encode.null ))
                     in
                     case to of
-                        Just ( address, signalThread ) ->
+                        Just ( address, _ ) ->
                             if (String.isEmpty body && List.isEmpty thread.attachments) || thread.sending || thread.attaching then
                                 ( model, Cmd.none )
 
@@ -1100,7 +1096,6 @@ update msg model =
                                     (Encode.object
                                         [ ( "requestKey", Encode.string (threadKey thread.target) )
                                         , ( "to", Encode.string address )
-                                        , ( "signalThread", signalThread )
                                         , ( "chat", chatArgs thread.target )
                                         , ( "body", Encode.string body )
                                         , ( "attachments", Encode.list (.id >> Encode.string) thread.attachments )
@@ -1190,8 +1185,31 @@ update msg model =
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
 
-        OpenSignalThread key ->
-            openThread (SignalThread key) "" model
+        OpenSignalChat key ->
+            -- Signal chats are read and answered in Signal's own app.
+            let
+                ( closed, discard ) =
+                    if model.newMessageTo /= Nothing then
+                        closeNewMessage model
+
+                    else
+                        ( model, Cmd.none )
+            in
+            ( { closed
+                | channelMenuOpen = False
+                , conversations =
+                    List.map
+                        (\c ->
+                            if c.channel == "signal" && c.threadKey == key then
+                                { c | unread = 0 }
+
+                            else
+                                c
+                        )
+                        closed.conversations
+              }
+            , Cmd.batch [ discard, Ports.openSignalChat key ]
+            )
 
         ToggleChannelMenu ->
             ( { model | channelMenuOpen = not model.channelMenuOpen }, Cmd.none )
@@ -1907,7 +1925,7 @@ viewPersonPage model person =
                   button
                     [ class "action-tile"
                     , disabled (person.signalThread == Nothing)
-                    , onClick (OpenSignalThread (Maybe.withDefault "" person.signalThread))
+                    , onClick (OpenSignalChat (Maybe.withDefault "" person.signalThread))
                     ]
                     [ span [ class "action-tile-icon signal-icon" ] [ text "◉" ]
                     , span [] [ text "Signal" ]
@@ -2115,7 +2133,7 @@ viewTimelineEvent nowLocal person ev =
                 )
             , case person.signalThread of
                 Just key ->
-                    onClick (OpenSignalThread key)
+                    onClick (OpenSignalChat key)
 
                 Nothing ->
                     class ""
@@ -2171,9 +2189,6 @@ threadKey target =
         ConversationThread threadId address ->
             "t:" ++ String.fromInt threadId ++ ":" ++ address
 
-        SignalThread key ->
-            "s:" ++ key
-
         ChatThread channel key ->
             "c:" ++ channel ++ ":" ++ key
 
@@ -2186,9 +2201,6 @@ markConversationsRead model target conversations =
     let
         covers convo =
             case target of
-                SignalThread key ->
-                    convo.channel == "signal" && convo.threadKey == key
-
                 ChatThread channel key ->
                     convo.channel == channel && convo.threadKey == key
 
@@ -2197,9 +2209,6 @@ markConversationsRead model target conversations =
 
         coversSms convo =
             case target of
-                SignalThread _ ->
-                    False
-
                 ChatThread _ _ ->
                     False
 
@@ -2261,21 +2270,12 @@ smsTargetFields target =
             [ ( "lookupKey", Encode.null )
             , ( "threadId", Encode.null )
             , ( "address", Encode.null )
-            , ( "signalThread", Encode.null )
             ]
 
         PersonThread key ->
             [ ( "lookupKey", Encode.string key )
             , ( "threadId", Encode.null )
             , ( "address", Encode.null )
-            , ( "signalThread", Encode.null )
-            ]
-
-        SignalThread key ->
-            [ ( "lookupKey", Encode.null )
-            , ( "threadId", Encode.null )
-            , ( "address", Encode.null )
-            , ( "signalThread", Encode.string key )
             ]
 
         ConversationThread threadId address ->
@@ -2288,7 +2288,6 @@ smsTargetFields target =
                     Encode.null
               )
             , ( "address", Encode.string address )
-            , ( "signalThread", Encode.null )
             ]
 
 
@@ -2436,9 +2435,6 @@ threadPerson model thread =
         ConversationThread _ address ->
             personForAddress model.snapshot.people address
 
-        SignalThread key ->
-            signalPerson model key
-
         ChatThread channel key ->
             findChat model channel key |> Maybe.andThen (chatPerson model)
 
@@ -2497,9 +2493,6 @@ replyAddress model thread =
             case thread.target of
                 ConversationThread _ address ->
                     Just address
-
-                SignalThread key ->
-                    signalPerson model key |> Maybe.andThen (.phones >> List.head)
 
                 ChatThread _ _ ->
                     Nothing
@@ -2627,14 +2620,6 @@ viewSmsThread model thread =
                 ( Nothing, PersonThread _ ) ->
                     ( "Conversation", "" )
 
-                ( Nothing, SignalThread key ) ->
-                    case findConversation model key of
-                        Just convo ->
-                            ( convo.title, convo.address )
-
-                        Nothing ->
-                            ( "Signal", "" )
-
                 ( Nothing, ChatThread channel key ) ->
                     case findChat model channel key of
                         Just convo ->
@@ -2648,9 +2633,6 @@ viewSmsThread model thread =
 
         threadChannel =
             case thread.target of
-                SignalThread _ ->
-                    "Signal"
-
                 ChatThread channel _ ->
                     channelName channel
 
@@ -2668,17 +2650,9 @@ viewSmsThread model thread =
                 _ ->
                     False
 
-        isGroup =
-            case thread.target of
-                SignalThread key ->
-                    String.startsWith "g:" key
-
-                _ ->
-                    False
-
         -- Label who sent each message: in groups, and when a person texts from several numbers.
         multiNumber =
-            isGroup || (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
+            (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
     in
     div [ class "shell" ]
         [ header [ class "topbar thread-topbar" ]
@@ -2738,39 +2712,6 @@ viewComposer model thread reply =
             model.snapshot.permissions
     in
     case thread.target of
-        SignalThread _ ->
-            if model.signal.state == "linked" then
-                Html.form [ class "composer", onSubmit SendSms ]
-                    [ textarea
-                        [ class "composer-input"
-                        , placeholder "Signal message"
-                        , value thread.draft
-                        , onInput SetSmsDraft
-                        , rows (composerRows thread.draft)
-                        , spellcheck True
-                        ]
-                        []
-                    , button
-                        [ type_ "submit"
-                        , class "btn-primary composer-send"
-                        , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
-                        ]
-                        [ text
-                            (if thread.sending then
-                                "…"
-
-                             else
-                                "Send"
-                            )
-                        ]
-                    ]
-
-            else
-                div [ class "composer-fallback" ]
-                    [ p [ class "composer-note" ] [ text "Signal isn't linked." ]
-                    , button [ class "link-btn", onClick OpenSignalSettings ] [ text "Link Signal" ]
-                    ]
-
         ChatThread channel key ->
             viewChatComposer thread channel key
 
@@ -3928,9 +3869,6 @@ threadConversation model target =
                 |> List.filter (\c -> c.channel == "sms" && (c.threadId == threadId || (threadId <= 0 && c.address == address)))
                 |> List.head
 
-        SignalThread key ->
-            findConversation model key
-
         ChatThread channel key ->
             findChat model channel key
 
@@ -4086,14 +4024,12 @@ viewNewMessage model =
                                 button
                                     [ class "suggest-row"
                                     , onClick
-                                        (StartThreadWith
-                                            (case ( signalMode, p.signalThread ) of
-                                                ( True, Just key ) ->
-                                                    SignalThread key
+                                        (case ( signalMode, p.signalThread ) of
+                                            ( True, Just key ) ->
+                                                OpenSignalChat key
 
-                                                _ ->
-                                                    PersonThread p.lookupKey
-                                            )
+                                            _ ->
+                                                StartThreadWith (PersonThread p.lookupKey)
                                         )
                                     ]
                                     [ span [ class "person-name" ] [ text p.displayName ]
@@ -4448,7 +4384,7 @@ viewSignalSettings model =
             _ ->
                 div [ class "section" ]
                     [ row "Signal"
-                        "Read and send Signal messages here, and count them as touches. Relay links as a device of your phone, like Signal Desktop, using an unofficial client library."
+                        "See your Signal chats in Messages and count them as touches; tapping one opens it in Signal. Relay links as a device of your phone, like Signal Desktop, using an unofficial client library."
                         (button [ class "btn-primary", onClick SignalLink ]
                             [ text
                                 (if status.state == "error" then

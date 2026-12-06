@@ -9,7 +9,7 @@ use diesel::sql_types::{BigInt, Text};
 use diesel::sqlite::SqliteConnection;
 
 use crate::db::{phone_suffix, DbResult};
-use crate::models::{ConversationDto, SmsMessageDto, SmsThreadDto};
+use crate::models::ConversationDto;
 use crate::schema::{people, signal_contacts, signal_discovery, signal_groups, signal_messages};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -97,20 +97,6 @@ pub fn delete_message(
         .execute(conn)
         .map_err(err)?;
     Ok(n > 0)
-}
-
-pub fn set_status(
-    conn: &mut SqliteConnection,
-    thread_key: &str,
-    sender_uuid: &str,
-    sent_at: i64,
-    status: &str,
-) -> DbResult<()> {
-    diesel::update(message_filter(thread_key, sender_uuid, sent_at))
-        .set(signal_messages::status.eq(status))
-        .execute(conn)
-        .map_err(err)?;
-    Ok(())
 }
 
 /// Another of your devices read this message.
@@ -428,6 +414,12 @@ fn title_for(
     }
 }
 
+/// The number of a 1:1 chat's contact, when known ("" for groups and unknown numbers).
+pub fn phone_for_thread(conn: &mut SqliteConnection, thread_key: &str) -> DbResult<String> {
+    let (contacts, groups) = thread_titles(conn)?;
+    Ok(title_for(thread_key, &contacts, &groups).1)
+}
+
 /// Latest message and unread count of every Signal chat, newest first.
 pub fn conversations(conn: &mut SqliteConnection, limit: i64) -> DbResult<Vec<ConversationDto>> {
     let rows: Vec<LatestRow> = diesel::sql_query(
@@ -465,62 +457,6 @@ pub fn conversations(conn: &mut SqliteConnection, limit: i64) -> DbResult<Vec<Co
             }
         })
         .collect())
-}
-
-/// A page of a Signal chat, oldest first. In groups, `address` names the sender.
-pub fn thread(
-    conn: &mut SqliteConnection,
-    thread_key: &str,
-    before: Option<i64>,
-    limit: i64,
-) -> DbResult<SmsThreadDto> {
-    let mut query = signal_messages::table
-        .filter(signal_messages::thread_key.eq(thread_key))
-        .into_boxed();
-    if let Some(b) = before {
-        query = query.filter(signal_messages::sent_at.lt(b));
-    }
-    let mut rows = query
-        .order((signal_messages::sent_at.desc(), signal_messages::id.desc()))
-        .limit(limit + 1)
-        .select((
-            signal_messages::id,
-            signal_messages::sender_uuid,
-            signal_messages::direction,
-            signal_messages::status,
-            signal_messages::sent_at,
-            signal_messages::body,
-            signal_messages::read,
-        ))
-        .load::<(i32, String, String, String, i64, String, i32)>(conn)
-        .map_err(err)?;
-    let has_more = rows.len() as i64 > limit;
-    rows.truncate(limit as usize);
-    rows.reverse();
-    let (contacts, groups) = thread_titles(conn)?;
-    let is_group = thread_key.starts_with("g:");
-    Ok(SmsThreadDto {
-        before,
-        has_more,
-        can_reply: true,
-        messages: rows
-            .into_iter()
-            .map(|(id, sender, direction, status, at, body, read)| SmsMessageDto {
-                id: id as i64,
-                address: if is_group && direction == "incoming" {
-                    title_for(&contact_key(&sender), &contacts, &groups).0
-                } else {
-                    String::new()
-                },
-                direction,
-                status,
-                at,
-                body,
-                read: read != 0,
-                images: Vec::new(),
-            })
-            .collect(),
-    })
 }
 
 #[cfg(test)]
@@ -615,13 +551,9 @@ mod tests {
         assert_eq!(conversations(&mut conn, 10).unwrap()[0].unread, 0);
 
         assert!(edit_message(&mut conn, &chat, "u-freja", 1_000, "Coffee at 9?").unwrap());
-        let page = thread(&mut conn, &chat, None, 1).unwrap();
-        assert!(page.has_more);
-        assert_eq!(page.messages[0].body, "Yes!");
-        let page = thread(&mut conn, &chat, Some(2_000), 10).unwrap();
-        assert_eq!(page.messages[0].body, "Coffee at 9?");
-        let group = thread(&mut conn, "g:ab", None, 10).unwrap();
-        assert_eq!(group.messages[0].address, "Freja L", "group messages name their sender");
+        // Chats open in Signal's app: 1:1 by the contact's number, groups without one.
+        assert_eq!(phone_for_thread(&mut conn, &chat).unwrap(), "+4520418812");
+        assert_eq!(phone_for_thread(&mut conn, "g:ab").unwrap(), "");
 
         assert!(delete_message(&mut conn, &chat, "u-freja", 1_000).unwrap());
 

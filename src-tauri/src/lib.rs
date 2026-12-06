@@ -27,8 +27,6 @@ pub(crate) struct AppState {
     pub(crate) conn: Mutex<SqliteConnection>,
 }
 
-/// How many Signal messages a thread page holds, and a person's timeline shows.
-const SIGNAL_THREAD_PAGE: i64 = 150;
 
 fn lock_db<'a>(
     state: &'a State<'a, AppState>,
@@ -359,25 +357,16 @@ async fn share_image(app: AppHandle, png_base64: String, file_name: String, text
         .map_err(|e| e.to_string())
 }
 
+/// Opens a Signal chat in Signal's own app (a 1:1 chat by its number; otherwise the app),
+/// and counts it as read here.
 #[tauri::command]
-async fn get_signal_thread(
-    state: State<'_, AppState>,
-    thread_key: String,
-    before: Option<i64>,
-) -> Result<SmsThreadDto, String> {
-    let mut conn = lock_db(&state)?;
-    signal_index::thread(&mut conn, &thread_key, before, SIGNAL_THREAD_PAGE)
-}
-
-#[tauri::command]
-async fn mark_signal_read(state: State<'_, AppState>, thread_key: String) -> Result<(), String> {
-    let mut conn = lock_db(&state)?;
-    signal_index::mark_thread_read(&mut conn, &thread_key)
-}
-
-#[tauri::command]
-async fn send_signal(signal: State<'_, Signal>, thread_key: String, body: String) -> Result<(), String> {
-    signal.send_message(thread_key, body).await
+async fn open_signal_chat(app: AppHandle, state: State<'_, AppState>, thread_key: String) -> Result<(), String> {
+    let phone = {
+        let mut conn = lock_db(&state)?;
+        signal_index::mark_thread_read(&mut conn, &thread_key)?;
+        signal_index::phone_for_thread(&mut conn, &thread_key)?
+    };
+    app.relay_phone().open_signal(&phone).await.map_err(|e| e.to_string())
 }
 
 /// A page of a WhatsApp or Messenger chat, as seen in its notifications.
@@ -726,9 +715,7 @@ pub fn run() {
             signal_cancel_link,
             signal_resume,
             signal_unlink,
-            get_signal_thread,
-            mark_signal_read,
-            send_signal,
+            open_signal_chat,
             get_chat_thread,
             mark_chat_read,
             send_chat,

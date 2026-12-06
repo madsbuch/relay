@@ -166,12 +166,10 @@ function errorText(err) {
 }
 
 app.ports.loadSmsThread.subscribe(
-  async ({ requestKey, lookupKey, threadId, address, signalThread, chat, before }) => {
+  async ({ requestKey, lookupKey, threadId, address, chat, before }) => {
     try {
       const thread = chat
         ? await invoke("get_chat_thread", { channel: chat.channel, threadKey: chat.threadKey, before })
-        : signalThread
-        ? await invoke("get_signal_thread", { threadKey: signalThread, before })
         : await invoke("get_sms_thread", { lookupKey, threadId, address, before });
       for (const m of thread.messages) m.at_local = localMs(m.at);
       thread.now_local = localMs(Date.now());
@@ -196,11 +194,9 @@ app.ports.loadConversations.subscribe(async () => {
   }
 });
 
-app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, signalThread, chat }) => {
+app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, chat }) => {
   if (chat) {
     callVoid("mark_chat_read", { channel: chat.channel, threadKey: chat.threadKey });
-  } else if (signalThread) {
-    callVoid("mark_signal_read", { threadKey: signalThread });
   } else {
     callVoid("mark_sms_read", { lookupKey, threadId, address });
   }
@@ -225,13 +221,11 @@ app.ports.setSmsSim.subscribe(async (id) => {
   refreshSims();
 });
 
-app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, chat, body, attachments }) => {
+app.ports.sendSms.subscribe(async ({ requestKey, to, chat, body, attachments }) => {
   try {
     if (chat) {
       // WhatsApp or Messenger: through the chat's notification.
       await invoke("send_chat", { channel: chat.channel, threadKey: chat.threadKey, body });
-    } else if (signalThread) {
-      await invoke("send_signal", { threadKey: signalThread, body });
     } else if (attachments && attachments.length > 0) {
       // A picture message (MMS): files plus the text, if any.
       await invoke("send_mms", { to, body, attachments });
@@ -275,6 +269,16 @@ app.ports.openDefaultAppsSettings.subscribe(() => {
 
 app.ports.openChat.subscribe(({ channel, threadKey }) => {
   invoke("open_chat", { channel, threadKey }).catch((err) => app.ports.onError.send(errorText(err)));
+});
+
+// Signal chats are read and answered in Signal's own app.
+app.ports.openSignalChat.subscribe(async (threadKey) => {
+  try {
+    await invoke("open_signal_chat", { threadKey });
+  } catch (err) {
+    app.ports.onError.send(errorText(err));
+  }
+  app.ports.onSmsChanged.send(null);
 });
 
 app.ports.openChatAccess.subscribe(() => {

@@ -16,9 +16,9 @@ use base64::Engine as _;
 use futures::channel::oneshot as fut_oneshot;
 use futures::{future, pin_mut, StreamExt};
 use presage::libsignal_service::configuration::SignalServers;
-use presage::libsignal_service::content::{Content, ContentBody, DataMessage, GroupContextV2};
+use presage::libsignal_service::content::{Content, ContentBody, DataMessage};
 use presage::libsignal_service::prelude::Uuid;
-use presage::libsignal_service::protocol::{Aci, ServiceId};
+use presage::libsignal_service::protocol::ServiceId;
 use presage::manager::Registered;
 use presage::model::identity::OnNewIdentity;
 use presage::model::messages::Received;
@@ -60,11 +60,6 @@ enum Command {
     Link,
     CancelLink,
     Unlink(oneshot::Sender<Result<(), String>>),
-    Send {
-        thread_key: String,
-        body: String,
-        reply: oneshot::Sender<Result<(), String>>,
-    },
     /// The app came to the foreground: reconnect now if the connection dropped.
     Resume,
     /// Ask Signal which of these people's numbers (everyone's, if None) are on Signal.
@@ -134,12 +129,6 @@ impl Signal {
         rx.await.map_err(|_| "Signal has stopped".to_string())?
     }
 
-    pub async fn send_message(&self, thread_key: String, body: String) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.send(Command::Send { thread_key, body, reply })?;
-        rx.await.map_err(|_| "Signal has stopped".to_string())?
-    }
-
     /// Finds which of these people are on Signal; returns how many accounts were found.
     pub async fn discover(&self, lookup_keys: Option<Vec<String>>) -> Result<usize, String> {
         let (reply, rx) = oneshot::channel();
@@ -195,10 +184,6 @@ fn with_db<T>(app: &AppHandle, f: impl FnOnce(&mut diesel::SqliteConnection) -> 
     let state = app.state::<AppState>();
     let mut conn = state.conn.lock().map_err(|_| "Database lock poisoned".to_string())?;
     f(&mut conn)
-}
-
-fn now_ms() -> u64 {
-    crate::db::now_ms() as u64
 }
 
 type Client = Manager<SqliteStore, Registered>;
@@ -278,12 +263,6 @@ async fn worker(
             Command::Unlink(reply) => {
                 let result = w.unlink().await;
                 let _ = reply.send(result);
-            }
-            Command::Send { thread_key, body, reply } => {
-                let w = w.clone();
-                spawn_local(async move {
-                    let _ = reply.send(w.send(&thread_key, &body).await);
-                });
             }
             Command::Discover { lookup_keys, reply } => {
                 let w = w.clone();
@@ -590,82 +569,6 @@ impl Worker {
         if result.is_ok() {
             notify_ui(&self.app);
         }
-    }
-
-    async fn send(&self, thread_key: &str, body: &str) -> Result<(), String> {
-        let Some(mut client) = self.client.borrow().clone() else {
-            return Err("Signal isn't linked".into());
-        };
-        let me = client.registration_data().service_ids.aci.to_string();
-        // Link previews are fetched with reqwest's platform certificate verifier, which
-        // panics on Android unless initialised through JNI. Relay doesn't show them, so
-        // keep them off (a settings sync from the phone can turn them back on).
-        let _ = client.set_link_previews(false).await;
-        let timestamp = now_ms();
-        let at = timestamp as i64;
-        with_db(&self.app, |conn| {
-            index::insert_message(
-                conn,
-                &NewMessage {
-                    thread_key,
-                    sender_uuid: &me,
-                    outgoing: true,
-                    status: "sending",
-                    sent_at: at,
-                    body,
-                },
-            )
-        })?;
-        notify_ui(&self.app);
-
-        let result = if let Some(uuid) = thread_key.strip_prefix("c:") {
-            match Uuid::parse_str(uuid) {
-                Ok(uuid) => {
-                    let message = DataMessage {
-                        body: Some(body.to_string()),
-                        timestamp: Some(timestamp),
-                        ..Default::default()
-                    };
-                    client
-                        .send_message(ServiceId::Aci(Aci::from(uuid)), message, timestamp)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                }
-                Err(e) => Err(e.to_string()),
-            }
-        } else if let Some(key) = thread_key.strip_prefix("g:").and_then(hex_to_key) {
-            let message = DataMessage {
-                body: Some(body.to_string()),
-                timestamp: Some(timestamp),
-                group_v2: Some(GroupContextV2 {
-                    master_key: Some(key.to_vec()),
-                    revision: Some(0),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            client
-                .send_message_to_group(&key, message, timestamp)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        } else {
-            Err("Unknown Signal chat".into())
-        };
-
-        let status = if result.is_ok() { "sent" } else { "failed" };
-        let _ = with_db(&self.app, |conn| {
-            index::set_status(conn, thread_key, &me, at, status)?;
-            if result.is_ok() {
-                if let Some(uuid) = thread_key.strip_prefix("c:") {
-                    index::record_touch(conn, uuid, at)?;
-                }
-            }
-            Ok(())
-        });
-        notify_ui(&self.app);
-        result.map_err(|e| format!("Signal couldn't send it: {e}"))
     }
 }
 

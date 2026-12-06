@@ -26,7 +26,7 @@ Sending: the **+** beside the composer attaches pictures or files (Android's pic
 shrinks pictures to the carrier's MMS size limit (often 300 KB-1 MB), sends other files as
 they are if they fit, and says so when they don't (`MmsSender.kt`). Relay is also a share
 target: share pictures, files or text to Relay from any app and pick who gets them under
-**New message**. Not supported: RCS chat, and files over Signal (the text is kept).
+**New message**. Not supported: RCS chat.
 
 On a dual-SIM phone, pick the SIM texts leave from under the composer ("Send from"; Relay
 asks to read the phone state to list the SIMs). The pick is kept. With none picked, Relay
@@ -59,7 +59,9 @@ Relay links to Signal as a secondary device of your phone, like Signal Desktop
 an unofficial Rust client built on Signal's libsignal. It then:
 
 - lists Signal chats (1:1 and groups) in the Messages tab, under the channel menu;
-- reads and sends Signal messages in the thread view;
+- opens a chat in Signal's own app when you tap it (1:1 chats through a `signal.me`
+  link to the contact's number; groups, and contacts whose number Relay doesn't know,
+  open Signal's chat list); Relay doesn't show or send Signal messages itself;
 - counts 1:1 messages as touches, matching Signal contacts to people by phone number;
 - finds which of your contacts are on Signal (Signal's contact discovery, once after
   linking and when you open someone not yet known; "not on Signal" is asked again
