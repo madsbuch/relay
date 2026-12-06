@@ -202,6 +202,8 @@ type alias Conversation =
     , status : String
     , snippet : String
     , unread : Int
+    , category : String
+    , categoryKey : String
     }
 
 
@@ -231,6 +233,7 @@ type alias Model =
     , conversations : List Conversation
     , conversationsLoaded : Bool
     , channelFilter : String
+    , messageBox : String
     , channelMenuOpen : Bool
     , signal : SignalStatus
     , confirmUnlink : Bool
@@ -286,6 +289,7 @@ init flags =
       , conversations = []
       , conversationsLoaded = False
       , channelFilter = "all"
+      , messageBox = "people"
       , channelMenuOpen = False
       , signal = signalOff
       , confirmUnlink = False
@@ -431,6 +435,8 @@ conversationDecoder =
         |> andMap (Decode.field "status" Decode.string)
         |> andMap (Decode.field "snippet" Decode.string)
         |> andMap (Decode.field "unread" Decode.int)
+        |> andMap (Decode.oneOf [ Decode.field "category" Decode.string, Decode.succeed "people" ])
+        |> andMap (Decode.oneOf [ Decode.field "category_key" Decode.string, Decode.succeed "" ])
 
 
 signalStatusDecoder : Decoder SignalStatus
@@ -479,6 +485,8 @@ type Msg
     | RemovePreset Int
     | ReceivedSims Encode.Value
     | ClockTick Int
+    | SetMessageBox String
+    | MoveConversation String String
     | PickSim Int
     | SetNoteDraft String
     | SaveNote String
@@ -703,6 +711,25 @@ update msg model =
 
                 Err _ ->
                     ( model, Cmd.none )
+
+        SetMessageBox box ->
+            ( { model | messageBox = box }, Cmd.none )
+
+        MoveConversation key category ->
+            ( { model
+                | conversations =
+                    List.map
+                        (\c ->
+                            if c.categoryKey == key then
+                                { c | category = category }
+
+                            else
+                                c
+                        )
+                        model.conversations
+              }
+            , Ports.setConversationCategory { key = key, category = category }
+            )
 
         ClockTick nowLocal ->
             ( { model | nowLocal = nowLocal }, Cmd.none )
@@ -2337,6 +2364,7 @@ viewSmsThread model thread =
                             ]
                         ]
                     ]
+                , viewMoveConversation model thread.target
                 ]
             ]
         , viewError model.error
@@ -3039,7 +3067,7 @@ viewDock : Model -> Html Msg
 viewDock model =
     let
         unread =
-            model.conversations |> List.map .unread |> List.sum
+            model.conversations |> List.filter (\c -> c.category == "people") |> List.map .unread |> List.sum
 
         tabButton tab label badge =
             button
@@ -3099,7 +3127,9 @@ viewMessages model =
             model.channelFilter /= "signal"
 
         shown =
-            List.filter (inChannel model.channelFilter) model.conversations
+            model.conversations
+                |> List.filter (inChannel model.channelFilter)
+                |> List.filter (\c -> c.category == model.messageBox)
     in
     div [ class "section" ]
         [ if perms.defaultSms || not showSms then
@@ -3136,6 +3166,7 @@ viewMessages model =
           else
             text ""
         , viewNewMessage model
+        , viewMessageBoxes model
         , if not model.conversationsLoaded then
             div [ class "empty-card" ] [ p [] [ text "Loading conversations…" ] ]
 
@@ -3149,11 +3180,14 @@ viewMessages model =
             div [ class "empty-card" ]
                 [ p []
                     [ text
-                        (case model.channelFilter of
-                            "signal" ->
+                        (case ( model.messageBox, model.channelFilter ) of
+                            ( "other", _ ) ->
+                                "Nothing here. One-time codes, shops and deliveries land here."
+
+                            ( _, "signal" ) ->
                                 "No Signal messages since Relay was linked."
 
-                            "sms" ->
+                            ( _, "sms" ) ->
                                 "No text messages yet."
 
                             _ ->
@@ -3200,7 +3234,11 @@ viewChannelMenu : Model -> Html Msg
 viewChannelMenu model =
     let
         unreadIn channel =
-            model.conversations |> List.filter (inChannel channel) |> List.map .unread |> List.sum
+            model.conversations
+                |> List.filter (\c -> c.category == model.messageBox)
+                |> List.filter (inChannel channel)
+                |> List.map .unread
+                |> List.sum
 
         countBadge n =
             if n > 0 then
@@ -3278,6 +3316,83 @@ viewChannelMenu model =
           else
             text ""
         ]
+
+
+{-| People (contacts, Signal, numbers you've written to) and Other (one-time codes,
+shops, deliveries), each with its unread count. See `categories.rs`.
+-}
+viewMessageBoxes : Model -> Html Msg
+viewMessageBoxes model =
+    let
+        box key label =
+            let
+                unread =
+                    model.conversations
+                        |> List.filter (\c -> c.category == key && inChannel model.channelFilter c)
+                        |> List.map .unread
+                        |> List.sum
+            in
+            button
+                [ class
+                    (if model.messageBox == key then
+                        "box-tab active"
+
+                     else
+                        "box-tab"
+                    )
+                , onClick (SetMessageBox key)
+                ]
+                [ text label
+                , if unread > 0 then
+                    span [ class "box-count mono" ]
+                        [ text
+                            (if unread > 99 then
+                                "99+"
+
+                             else
+                                String.fromInt unread
+                            )
+                        ]
+
+                  else
+                    text ""
+                ]
+    in
+    div [ class "box-tabs" ] [ box "people" "People", box "other" "Other" ]
+
+
+{-| The conversation an open thread is (for moving it between People and Other).
+-}
+threadConversation : Model -> ThreadTarget -> Maybe Conversation
+threadConversation model target =
+    case target of
+        ConversationThread threadId address ->
+            model.conversations
+                |> List.filter (\c -> c.channel == "sms" && (c.threadId == threadId || (threadId <= 0 && c.address == address)))
+                |> List.head
+
+        SignalThread key ->
+            findConversation model key
+
+        PersonThread _ ->
+            Nothing
+
+
+viewMoveConversation : Model -> ThreadTarget -> Html Msg
+viewMoveConversation model target =
+    case threadConversation model target of
+        Just convo ->
+            if String.isEmpty convo.categoryKey then
+                text ""
+
+            else if convo.category == "other" then
+                button [ class "btn-secondary btn-small", onClick (MoveConversation convo.categoryKey "people") ] [ text "Move to People" ]
+
+            else
+                button [ class "btn-secondary btn-small", onClick (MoveConversation convo.categoryKey "other") ] [ text "Move to Other" ]
+
+        Nothing ->
+            text ""
 
 
 viewNewMessage : Model -> Html Msg

@@ -212,6 +212,10 @@ async function refreshSims() {
 }
 refreshSims();
 
+app.ports.setConversationCategory.subscribe(({ key, category }) => {
+  callVoid("set_conversation_category", { key, category });
+});
+
 app.ports.setSmsSim.subscribe(async (id) => {
   await invoke("set_sms_sim", { id }).catch(() => {});
   refreshSims();

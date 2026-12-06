@@ -187,6 +187,10 @@ pub struct ConversationDto {
     pub status: String,
     pub snippet: String,
     pub unread: i64,
+    /// "people" or "other" (one-time codes, shops, deliveries): see `categories`.
+    pub category: String,
+    /// Names the conversation when it's moved between People and Other.
+    pub category_key: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

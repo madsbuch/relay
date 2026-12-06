@@ -24,6 +24,11 @@ asks to read the phone state to list the SIMs). The pick is kept. With none pick
 uses the SIM chosen for texts in Android, else the SIM of the conversation's latest
 text, else the first SIM.
 
+Messages splits conversations into **People** (contacts, Signal, and any number you've
+written to) and **Other** (named senders like "PostNord", short codes, and numbers that only
+ever wrote to you: one-time codes, shops, deliveries). The dock badge counts People only.
+Move a conversation by hand from its thread; Relay remembers it (`src-tauri/src/categories.rs`).
+
 When Relay isn't the default SMS app, Android won't let it mark texts read, so Relay
 keeps its own read marks (`sms_read_marks`).
 

@@ -1,6 +1,13 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    conversation_categories (conversation_key) {
+        conversation_key -> Text,
+        category -> Text,
+    }
+}
+
+diesel::table! {
     cadence_presets (days) {
         days -> Integer,
     }
@@ -153,6 +160,7 @@ diesel::joinable!(reminders -> people (lookup_key));
 diesel::joinable!(touchpoints -> people (lookup_key));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    conversation_categories,
     cadence_presets,
     channels,
     contact_handles,

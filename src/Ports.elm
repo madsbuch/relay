@@ -21,6 +21,7 @@ port module Ports exposing
     , onSmsSent
     , onSims
     , onClock
+    , setConversationCategory
     , setSmsSim
     , onSmsThread
     , onSnapshot
@@ -185,3 +186,7 @@ port setSmsSim : Int -> Cmd msg
 
 {-| The local time (milliseconds, as `now_local`), once a minute. -}
 port onClock : (Int -> msg) -> Sub msg
+
+
+{-| Moves a conversation between People and Other; it stays there. -}
+port setConversationCategory : { key : String, category : String } -> Cmd msg

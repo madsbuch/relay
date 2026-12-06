@@ -107,6 +107,9 @@ pub struct Conversation {
     /// When each unread incoming message arrived, newest first (capped).
     #[serde(default)]
     pub unread_at: Vec<i64>,
+    /// The user has written in this conversation.
+    #[serde(default)]
+    pub replied: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

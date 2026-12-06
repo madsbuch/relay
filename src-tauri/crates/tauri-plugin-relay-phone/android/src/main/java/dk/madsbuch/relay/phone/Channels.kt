@@ -198,7 +198,8 @@ internal object Channels {
         // unreadAt: when each unread incoming message arrived (newest first, capped), so
         // Relay can discount the ones it has already shown: Android only lets the default
         // SMS app store read state.
-        class Entry(val obj: JSObject, val unreadAt: MutableList<Long>)
+        // replied: the user has written in this conversation (any message not received).
+        class Entry(val obj: JSObject, val unreadAt: MutableList<Long>, var replied: Boolean)
 
         val byThread = LinkedHashMap<Long, Entry>()
         resolver.query(
@@ -215,6 +216,7 @@ internal object Channels {
                 val unreadIncoming = type == Sms.MESSAGE_TYPE_INBOX && cursor.getInt(5) == 0
                 val existing = byThread[threadId]
                 if (existing != null) {
+                    if (type != Sms.MESSAGE_TYPE_INBOX) existing.replied = true
                     if (unreadIncoming && existing.unreadAt.size < UNREAD_MAX) {
                         existing.unreadAt.add(cursor.getLong(2))
                     }
@@ -237,6 +239,7 @@ internal object Channels {
                         .put("status", status)
                         .put("snippet", cursor.getString(4) ?: ""),
                     if (unreadIncoming) mutableListOf(cursor.getLong(2)) else mutableListOf(),
+                    type != Sms.MESSAGE_TYPE_INBOX,
                 )
             }
         }
@@ -245,7 +248,12 @@ internal object Channels {
         for (entry in byThread.values) {
             val unreadAt = JSArray()
             entry.unreadAt.forEach { unreadAt.put(it) }
-            result.put(entry.obj.put("unread", entry.unreadAt.size).put("unreadAt", unreadAt))
+            result.put(
+                entry.obj
+                    .put("unread", entry.unreadAt.size)
+                    .put("unreadAt", unreadAt)
+                    .put("replied", entry.replied),
+            )
         }
         return result
     }

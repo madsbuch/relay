@@ -1,3 +1,4 @@
+mod categories;
 mod db;
 mod models;
 mod schema;
@@ -158,11 +159,13 @@ async fn list_conversations(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ConversationDto>, String> {
-    let (marks, signal) = {
+    let (marks, signal, moved, contacts) = {
         let mut conn = lock_db(&state)?;
         (
             db::sms_read_marks(&mut conn)?,
             signal_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?,
+            categories::overrides(&mut conn)?,
+            categories::contact_suffixes(&mut conn)?,
         )
     };
     let conversations = match app.relay_phone().conversations(CONVERSATION_LIMIT).await {
@@ -182,6 +185,8 @@ async fn list_conversations(
                 }
                 _ => c.unread,
             };
+            let category_key = categories::sms_key(&c.address);
+            let category = categories::classify_sms(&c.address, c.replied, &contacts).to_string();
             ConversationDto {
                 channel: "sms".into(),
                 thread_id: c.thread_id,
@@ -193,12 +198,30 @@ async fn list_conversations(
                 status: c.status,
                 snippet: c.snippet,
                 unread,
+                category,
+                category_key,
             }
         })
         .collect();
     all.extend(signal);
+    for convo in &mut all {
+        if let Some(category) = moved.get(&convo.category_key) {
+            convo.category = category.clone();
+        }
+    }
     all.sort_by(|a, b| b.at.cmp(&a.at));
     Ok(all)
+}
+
+/// Moves a conversation between People and Other; it stays there.
+#[tauri::command]
+fn set_conversation_category(
+    state: State<'_, AppState>,
+    key: String,
+    category: String,
+) -> Result<(), String> {
+    let mut conn = lock_db(&state)?;
+    categories::set(&mut conn, &key, &category)
 }
 
 #[tauri::command]
@@ -556,6 +579,7 @@ pub fn run() {
             share_image,
             set_agenda,
             list_sims,
+            set_conversation_category,
             set_sms_sim,
             request_permission,
             get_person_timeline,

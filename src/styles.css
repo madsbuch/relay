@@ -955,6 +955,52 @@ select {
   cursor: pointer;
 }
 
+/* People / Other in Messages */
+.box-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-pill-muted);
+  border: 1px solid var(--border);
+}
+
+.box-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.box-tab.active {
+  background: var(--bg-btn-primary);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.box-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.btn-small {
+  padding: 7px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 /* Composer */
 .composer-stack {
   display: flex;
