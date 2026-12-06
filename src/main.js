@@ -36,18 +36,34 @@ function applyTheme(pref, animate) {
   }
 }
 
+// Wall-clock time as "milliseconds since a local-midnight epoch": UTC ms shifted by the
+// device's UTC offset *at that instant*, so calendar days and clock times stay right
+// across daylight-saving changes (Elm's Time.here only knows today's offset).
+function localMs(ms) {
+  return ms - new Date(ms).getTimezoneOffset() * 60000;
+}
+
+function localizeSnapshot(snap) {
+  snap.now_local = localMs(Date.now());
+  for (const person of snap.people) {
+    person.last_touch_local =
+      person.last_touch_at == null ? null : localMs(person.last_touch_at);
+  }
+  return snap;
+}
+
 const app = Elm.Main.init({
   node: document.getElementById("app"),
   flags: {
     themePref: readThemePref(),
-    nowMs: Date.now(),
+    nowLocal: localMs(Date.now()),
   },
 });
 
 async function callSnapshot(cmd, payload = {}) {
   try {
     const snap = await invoke(cmd, payload);
-    app.ports.onSnapshot.send(snap);
+    app.ports.onSnapshot.send(localizeSnapshot(snap));
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
@@ -72,7 +88,8 @@ app.ports.requestPermission.subscribe((kind) => {
 app.ports.loadTimeline.subscribe(async (lookupKey) => {
   try {
     const events = await invoke("get_person_timeline", { lookupKey });
-    app.ports.onTimeline.send({ lookupKey, events });
+    for (const ev of events) ev.at_local = localMs(ev.at);
+    app.ports.onTimeline.send({ lookupKey, events, now_local: localMs(Date.now()) });
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
@@ -81,6 +98,8 @@ app.ports.loadTimeline.subscribe(async (lookupKey) => {
 app.ports.loadSmsThread.subscribe(async ({ lookupKey, before }) => {
   try {
     const thread = await invoke("get_sms_thread", { lookupKey, before });
+    for (const m of thread.messages) m.at_local = localMs(m.at);
+    thread.now_local = localMs(Date.now());
     app.ports.onSmsThread.send(thread);
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
@@ -93,6 +112,14 @@ app.ports.toggleStar.subscribe((lookupKey) => {
 
 app.ports.setCheckin.subscribe(({ lookupKey, days }) => {
   callSnapshot("set_checkin", { lookupKey, days });
+});
+
+app.ports.addCadencePreset.subscribe((days) => {
+  callSnapshot("add_cadence_preset", { days });
+});
+
+app.ports.removeCadencePreset.subscribe((days) => {
+  callSnapshot("remove_cadence_preset", { days });
 });
 
 app.ports.saveNote.subscribe(({ lookupKey, note }) => {

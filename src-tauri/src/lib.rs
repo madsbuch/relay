@@ -161,6 +161,36 @@ async fn set_checkin(
 }
 
 #[tauri::command]
+async fn add_cadence_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    days: i32,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::add_cadence_preset(&mut conn, days)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn remove_cadence_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    days: i32,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::remove_cadence_preset(&mut conn, days)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
 async fn save_note(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -308,6 +338,8 @@ pub fn run() {
             get_sms_thread,
             toggle_star,
             set_checkin,
+            add_cadence_preset,
+            remove_cadence_preset,
             save_note,
             add_tag,
             remove_tag,

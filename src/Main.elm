@@ -9,7 +9,6 @@ import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
 import Ports
 import Set
-import Task
 import Time
 
 
@@ -27,9 +26,13 @@ main =
 -- TYPES
 
 
+{-| Times ending in `Local` are wall-clock milliseconds: UTC shifted by the device's
+offset at that instant (see `localMs` in main.js). Calendar maths uses those with
+`Time.utc`, so day boundaries and clock times match the phone, DST included.
+-}
 type alias Flags =
     { themePref : String
-    , nowMs : Int
+    , nowLocal : Int
     }
 
 
@@ -65,8 +68,7 @@ type alias Person =
     , checkinDays : Maybe Int
     , lastTouchAt : Maybe Int
     , lastTouchChannel : String
-    , daysSinceTouch : Maybe Int
-    , checkinDue : Bool
+    , lastTouchLocal : Maybe Int
     , tags : List String
     }
 
@@ -86,6 +88,7 @@ type alias Snapshot =
     , people : List Person
     , tags : List String
     , reminders : List Reminder
+    , cadencePresets : List Int
     }
 
 
@@ -94,7 +97,7 @@ type alias TimelineEvent =
     , channel : String
     , kind : String
     , direction : String
-    , at : Int
+    , atLocal : Int
     , body : String
     , durationSeconds : Int
     }
@@ -106,6 +109,7 @@ type alias SmsMessage =
     , direction : String
     , status : String
     , at : Int
+    , atLocal : Int
     , body : String
     , read : Bool
     }
@@ -134,11 +138,10 @@ type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
     , smsThread : Maybe SmsThread
-    , zone : Time.Zone
     , peopleFilter : PeopleFilter
     , search : String
     , themePref : String
-    , nowMs : Int
+    , nowLocal : Int
     , showSettings : Bool
     , loading : Bool
     , error : Maybe String
@@ -153,6 +156,7 @@ type alias Model =
     , logBody : String
     , reminderTitle : String
     , reminderDue : String
+    , presetDraft : String
     }
 
 
@@ -162,6 +166,7 @@ emptySnapshot =
     , people = []
     , tags = []
     , reminders = []
+    , cadencePresets = []
     }
 
 
@@ -170,11 +175,10 @@ init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
       , smsThread = Nothing
-      , zone = Time.utc
       , peopleFilter = FilterAll
       , search = ""
       , themePref = flags.themePref
-      , nowMs = flags.nowMs
+      , nowLocal = flags.nowLocal
       , showSettings = False
       , loading = True
       , error = Nothing
@@ -189,11 +193,9 @@ init flags =
       , logBody = ""
       , reminderTitle = ""
       , reminderDue = ""
+      , presetDraft = ""
       }
-    , Cmd.batch
-        [ Ports.syncAndLoad ()
-        , Task.perform GotZone Time.here
-        ]
+    , Ports.syncAndLoad ()
     )
 
 
@@ -224,8 +226,7 @@ personDecoder =
         |> andMap (Decode.field "checkin_days" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_at" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_channel" Decode.string)
-        |> andMap (Decode.field "days_since_touch" (Decode.nullable Decode.int))
-        |> andMap (Decode.field "checkin_due" Decode.bool)
+        |> andMap (Decode.field "last_touch_local" (Decode.nullable Decode.int))
         |> andMap (Decode.field "tags" (Decode.list Decode.string))
 
 
@@ -242,11 +243,12 @@ reminderDecoder =
 
 snapshotDecoder : Decoder Snapshot
 snapshotDecoder =
-    Decode.map4 Snapshot
+    Decode.map5 Snapshot
         (Decode.field "permissions" permissionsDecoder)
         (Decode.field "people" (Decode.list personDecoder))
         (Decode.field "tags" (Decode.list Decode.string))
         (Decode.field "reminders" (Decode.list reminderDecoder))
+        (Decode.field "cadence_presets" (Decode.list Decode.int))
 
 
 timelineEventDecoder : Decoder TimelineEvent
@@ -256,7 +258,7 @@ timelineEventDecoder =
         (Decode.field "channel" Decode.string)
         (Decode.field "kind" Decode.string)
         (Decode.field "direction" Decode.string)
-        (Decode.field "at" Decode.int)
+        (Decode.field "at_local" Decode.int)
         (Decode.field "body" Decode.string)
         (Decode.field "duration_seconds" Decode.int)
 
@@ -270,12 +272,13 @@ timelinePayloadDecoder =
 
 smsMessageDecoder : Decoder SmsMessage
 smsMessageDecoder =
-    Decode.map7 SmsMessage
+    Decode.map8 SmsMessage
         (Decode.field "id" Decode.int)
         (Decode.field "address" Decode.string)
         (Decode.field "direction" Decode.string)
         (Decode.field "status" Decode.string)
         (Decode.field "at" Decode.int)
+        (Decode.field "at_local" Decode.int)
         (Decode.field "body" Decode.string)
         (Decode.field "read" Decode.bool)
 
@@ -314,11 +317,15 @@ type Msg
     | DismissError
     | ToggleStar String
     | SetCheckin String (Maybe Int)
+    | SetPresetDraft String
+    | SubmitPreset
+    | RemovePreset Int
     | SetNoteDraft String
     | SaveNote String
     | SetNewTag String
     | SubmitTag String
     | RemoveTag String String
+    | AddExistingTag String String
     | ToggleLogForm
     | SetLogKind String
     | SetLogBody String
@@ -335,8 +342,6 @@ type Msg
     | CloseSmsThread
     | LoadOlderSms
     | ReceivedSmsThread Encode.Value
-    | GotZone Time.Zone
-    | GotNow Time.Posix
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -417,16 +422,14 @@ update msg model =
                         reloadThreadCmd =
                             case model.smsThread of
                                 Just thread ->
-                                    Cmd.batch
-                                        [ requestSmsThread thread.lookupKey Nothing
-                                        , Task.perform GotNow Time.now
-                                        ]
+                                    requestSmsThread thread.lookupKey Nothing
 
                                 Nothing ->
                                     Cmd.none
                     in
                     ( { model
                         | snapshot = snap
+                        , nowLocal = decodeNowLocal value model.nowLocal
                         , loading = False
                         , error = Nothing
                         , noteDraft = updatedNote
@@ -441,7 +444,13 @@ update msg model =
             case Decode.decodeValue timelinePayloadDecoder value of
                 Ok ( key, events ) ->
                     if model.selectedPersonKey == Just key then
-                        ( { model | timeline = events, timelineLoading = False }, Cmd.none )
+                        ( { model
+                            | timeline = events
+                            , timelineLoading = False
+                            , nowLocal = decodeNowLocal value model.nowLocal
+                          }
+                        , Cmd.none
+                        )
 
                     else
                         ( model, Cmd.none )
@@ -482,6 +491,20 @@ update msg model =
             in
             ( model, Ports.setCheckin payload )
 
+        SetPresetDraft txt ->
+            ( { model | presetDraft = txt }, Cmd.none )
+
+        SubmitPreset ->
+            case parseCadence model.presetDraft of
+                Just days ->
+                    ( { model | presetDraft = "" }, Ports.addCadencePreset days )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        RemovePreset days ->
+            ( model, Ports.removeCadencePreset days )
+
         SetNoteDraft txt ->
             ( { model | noteDraft = txt, noteDirty = True }, Cmd.none )
 
@@ -508,13 +531,11 @@ update msg model =
 
             else
                 ( { model | newTag = "" }
-                , Ports.addTag
-                    (Encode.object
-                        [ ( "lookupKey", Encode.string key )
-                        , ( "tag", Encode.string cleaned )
-                        ]
-                    )
+                , addTagCmd key (canonicalTag model.snapshot.tags cleaned)
                 )
+
+        AddExistingTag key tagName ->
+            ( { model | newTag = "" }, addTagCmd key tagName )
 
         RemoveTag key tagName ->
             ( model
@@ -617,10 +638,7 @@ update msg model =
                         , loadingOlder = False
                         }
               }
-            , Cmd.batch
-                [ requestSmsThread key Nothing
-                , Task.perform GotNow Time.now
-                ]
+            , requestSmsThread key Nothing
             )
 
         CloseSmsThread ->
@@ -651,7 +669,12 @@ update msg model =
                     case model.smsThread of
                         Just thread ->
                             if thread.lookupKey == page.lookupKey then
-                                ( { model | smsThread = Just (mergeSmsPage page thread) }, Cmd.none )
+                                ( { model
+                                    | smsThread = Just (mergeSmsPage page thread)
+                                    , nowLocal = decodeNowLocal value model.nowLocal
+                                  }
+                                , Cmd.none
+                                )
 
                             else
                                 ( model, Cmd.none )
@@ -666,12 +689,6 @@ update msg model =
                       }
                     , Cmd.none
                     )
-
-        GotZone zone ->
-            ( { model | zone = zone }, Cmd.none )
-
-        GotNow posix ->
-            ( { model | nowMs = Time.posixToMillis posix }, Cmd.none )
 
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
@@ -721,7 +738,7 @@ viewMainShell : Model -> Html Msg
 viewMainShell model =
     let
         dueCount =
-            model.snapshot.people |> List.filter .checkinDue |> List.length
+            model.snapshot.people |> List.filter (isCheckinDue model) |> List.length
 
         openRemindersCount =
             model.snapshot.reminders |> List.filter (not << .completed) |> List.length
@@ -753,14 +770,21 @@ viewMainShell model =
                     ]
                 ]
             , if model.tab == PeopleTab then
-                input
-                    [ type_ "search"
-                    , class "search-input"
-                    , placeholder "Search people, companies, numbers, tags…"
-                    , value model.search
-                    , onInput SetSearch
+                div [ class "search-wrap" ]
+                    [ input
+                        [ type_ "search"
+                        , class "search-input"
+                        , placeholder "Search people, companies, numbers, tags…"
+                        , value model.search
+                        , onInput SetSearch
+                        ]
+                        []
+                    , if String.isEmpty model.search then
+                        text ""
+
+                      else
+                        button [ class "search-clear", onClick (SetSearch ""), title "Clear search" ] [ text "×" ]
                     ]
-                    []
 
               else
                 text ""
@@ -798,7 +822,7 @@ viewMonitor model =
             model.snapshot.permissions
 
         duePeople =
-            model.snapshot.people |> List.filter .checkinDue
+            model.snapshot.people |> List.filter (isCheckinDue model)
 
         openReminders =
             model.snapshot.reminders |> List.filter (not << .completed)
@@ -842,7 +866,7 @@ viewMonitor model =
                     [ p [] [ text "All caught up. Set a check-in cadence on anyone in People to keep them warm." ] ]
 
               else
-                div [ class "card-list" ] (List.map viewPersonRow duePeople)
+                div [ class "card-list" ] (List.map (viewPersonRow model) duePeople)
             ]
         , div [ class "section" ]
             [ div [ class "section-header" ]
@@ -876,7 +900,7 @@ viewMonitor model =
                     [ p [] [ text "Recent SMS, calls, and logged check-ins will appear here." ] ]
 
               else
-                div [ class "card-list" ] (List.map viewPersonRow recentPeople)
+                div [ class "card-list" ] (List.map (viewPersonRow model) recentPeople)
             ]
         , div [ class "section" ]
             [ div [ class "section-header" ]
@@ -899,25 +923,20 @@ viewPeople model =
         query =
             String.toLower (String.trim model.search)
 
+        inFilter =
+            List.filter (matchesPeopleFilter model.peopleFilter) model.snapshot.people
+
+        countFor f =
+            List.length (List.filter (matchesPeopleFilter f) model.snapshot.people)
+
+        chip labelText f =
+            filterChip (labelText ++ " " ++ String.fromInt (countFor f)) (model.peopleFilter == f) (SetPeopleFilter f)
+
         filtered =
-            model.snapshot.people
+            inFilter
                 |> List.filter
                     (\p ->
                         let
-                            matchesFilter =
-                                case model.peopleFilter of
-                                    FilterAll ->
-                                        True
-
-                                    FilterCheckins ->
-                                        p.checkinDays /= Nothing
-
-                                    FilterStarred ->
-                                        p.starred
-
-                                    FilterTag t ->
-                                        List.member t p.tags
-
                             matchesQuery =
                                 String.isEmpty query
                                     || String.contains query (String.toLower p.displayName)
@@ -928,20 +947,49 @@ viewPeople model =
                                     || List.any (\em -> String.contains query (String.toLower em)) p.emails
                                     || List.any (\tg -> String.contains query (String.toLower tg)) p.tags
                         in
-                        matchesFilter && matchesQuery
+                        matchesQuery
                     )
+
+        filterName =
+            case model.peopleFilter of
+                FilterAll ->
+                    "everyone"
+
+                FilterCheckins ->
+                    "Check-ins"
+
+                FilterStarred ->
+                    "Starred"
+
+                FilterTag t ->
+                    t
     in
     div [ class "section" ]
         [ div [ class "chip-row" ]
             (filterChip "All" (model.peopleFilter == FilterAll) (SetPeopleFilter FilterAll)
-                :: filterChip "Check-ins" (model.peopleFilter == FilterCheckins) (SetPeopleFilter FilterCheckins)
-                :: filterChip "Starred" (model.peopleFilter == FilterStarred) (SetPeopleFilter FilterStarred)
-                :: List.map
-                    (\t ->
-                        filterChip t (model.peopleFilter == FilterTag t) (SetPeopleFilter (FilterTag t))
-                    )
-                    model.snapshot.tags
+                :: chip "Check-ins" FilterCheckins
+                :: chip "Starred" FilterStarred
+                :: List.map (\t -> chip t (FilterTag t)) model.snapshot.tags
             )
+        , if String.isEmpty query then
+            text ""
+
+          else
+            div [ class "search-note" ]
+                [ span []
+                    [ text
+                        ("Searching “"
+                            ++ String.trim model.search
+                            ++ "” in "
+                            ++ filterName
+                            ++ ": "
+                            ++ String.fromInt (List.length filtered)
+                            ++ " of "
+                            ++ String.fromInt (List.length inFilter)
+                        )
+                    ]
+                , button [ class "link-btn", onClick (SetSearch "") ] [ text "Clear search" ]
+                ]
         , if model.loading && List.isEmpty model.snapshot.people then
             div [ class "empty-card" ] [ p [] [ text "Syncing contacts…" ] ]
 
@@ -949,12 +997,12 @@ viewPeople model =
             div [ class "empty-card" ] [ p [] [ text "No matching people found." ] ]
 
           else
-            div [ class "card-list" ] (List.map viewPersonRow filtered)
+            div [ class "card-list" ] (List.map (viewPersonRow model) filtered)
         ]
 
 
-viewPersonRow : Person -> Html Msg
-viewPersonRow person =
+viewPersonRow : Model -> Person -> Html Msg
+viewPersonRow model person =
     let
         subtitle =
             if not (String.isEmpty person.jobTitle) && not (String.isEmpty person.company) then
@@ -989,11 +1037,11 @@ viewPersonRow person =
                     ]
                 ]
             , div [ class "person-meta" ]
-                [ if person.checkinDue then
+                [ if isCheckinDue model person then
                     span [ class "pill pill-due mono" ] [ text "Due" ]
 
                   else
-                    case person.daysSinceTouch of
+                    case daysSinceTouch model person of
                         Just days ->
                             span [ class "pill mono" ] [ text (formatDaysAgo days) ]
 
@@ -1072,7 +1120,7 @@ viewPersonPage model person =
 
                           else
                             text ""
-                        , case person.daysSinceTouch of
+                        , case daysSinceTouch model person of
                             Just d ->
                                 p [ class "person-sub mono" ]
                                     [ text
@@ -1150,19 +1198,25 @@ viewPersonPage model person =
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
                     [ span [ class "section-label" ] [ text "Check-in Cadence" ]
-                    , if person.checkinDue then
-                        span [ class "pill pill-due" ] [ text "Due now" ]
+                    , div [ class "topbar-actions" ]
+                        [ if isCheckinDue model person then
+                            span [ class "pill pill-due" ] [ text "Due now" ]
 
-                      else
-                        text ""
+                          else
+                            text ""
+                        , button [ class "link-btn", onClick ToggleSettings ] [ text "Edit presets" ]
+                        ]
                     ]
-                , div [ class "chip-row" ]
-                    [ cadenceChip "Off" (person.checkinDays == Nothing) (SetCheckin person.lookupKey Nothing)
-                    , cadenceChip "7d" (person.checkinDays == Just 7) (SetCheckin person.lookupKey (Just 7))
-                    , cadenceChip "14d" (person.checkinDays == Just 14) (SetCheckin person.lookupKey (Just 14))
-                    , cadenceChip "30d" (person.checkinDays == Just 30) (SetCheckin person.lookupKey (Just 30))
-                    , cadenceChip "90d" (person.checkinDays == Just 90) (SetCheckin person.lookupKey (Just 90))
-                    ]
+                , div [ class "chip-row chip-row-wrap" ]
+                    (cadenceChip "Off" (person.checkinDays == Nothing) (SetCheckin person.lookupKey Nothing)
+                        :: List.map
+                            (\days ->
+                                cadenceChip (formatCadence days)
+                                    (person.checkinDays == Just days)
+                                    (SetCheckin person.lookupKey (Just days))
+                            )
+                            (cadenceChoices model.snapshot.cadencePresets person.checkinDays)
+                    )
                 ]
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
@@ -1171,7 +1225,7 @@ viewPersonPage model person =
                     text ""
 
                   else
-                    div [ class "chip-row" ]
+                    div [ class "chip-row chip-row-wrap" ]
                         (List.map
                             (\t ->
                                 button [ class "pill", onClick (RemoveTag person.lookupKey t) ]
@@ -1186,10 +1240,30 @@ viewPersonPage model person =
                         , placeholder "Add tag (e.g. Founders, Family)…"
                         , value model.newTag
                         , onInput SetNewTag
+                        , autocomplete False
+                        , spellcheck False
+                        , attribute "autocorrect" "off"
                         ]
                         []
                     , button [ type_ "submit", class "btn-secondary" ] [ text "+ Tag" ]
                     ]
+                , case tagSuggestions model.newTag model.snapshot.tags person.tags of
+                    [] ->
+                        text ""
+
+                    suggestions ->
+                        div [ class "chip-row chip-row-wrap" ]
+                            (List.map
+                                (\t ->
+                                    button
+                                        [ type_ "button"
+                                        , class "chip"
+                                        , onClick (AddExistingTag person.lookupKey t)
+                                        ]
+                                        [ text ("+ " ++ t) ]
+                                )
+                                suggestions
+                            )
                 ]
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
@@ -1241,17 +1315,17 @@ viewPersonPage model person =
                         [ p [] [ text "No texts, calls, or logged check-ins with this person yet." ] ]
 
                   else
-                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowMs person.lookupKey) model.timeline)
+                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowLocal person.lookupKey) model.timeline)
                 ]
             ]
         ]
 
 
 viewTimelineEvent : Int -> String -> TimelineEvent -> Html Msg
-viewTimelineEvent nowMs lookupKey ev =
+viewTimelineEvent nowLocal lookupKey ev =
     let
         ageLabel =
-            formatRelativeMs nowMs ev.at
+            formatRelativeLocal nowLocal ev.atLocal
     in
     if ev.kind == "text" then
         div
@@ -1428,7 +1502,7 @@ viewThreadItems model person thread multiNumber =
         ]
 
     else
-        threadBody model.zone model.nowMs multiNumber thread.messages
+        threadBody model.nowLocal multiNumber thread.messages
             ++ [ if thread.hasMore then
                     ( "older"
                     , button
@@ -1454,11 +1528,14 @@ viewThreadItems model person thread multiNumber =
 {-| Takes messages oldest first and returns keyed bubbles and day separators
 newest first.
 -}
-threadBody : Time.Zone -> Int -> Bool -> List SmsMessage -> List ( String, Html Msg )
-threadBody zone nowMs multiNumber messages =
+threadBody : Int -> Bool -> List SmsMessage -> List ( String, Html Msg )
+threadBody nowLocal multiNumber messages =
     let
         groupGapMs =
             5 * 60 * 1000
+
+        separator m =
+            [ ( "d" ++ String.fromInt (localDay m.atLocal), viewDaySeparator nowLocal m.atLocal ) ]
 
         step prev remaining acc =
             case remaining of
@@ -1468,43 +1545,44 @@ threadBody zone nowMs multiNumber messages =
                 m :: rest ->
                     let
                         day =
-                            dayKey zone m.at
+                            localDay m.atLocal
 
-                        separator =
+                        newDay =
                             case prev of
                                 Just p ->
-                                    if dayKey zone p.at == day then
-                                        []
-
-                                    else
-                                        [ ( "d" ++ String.fromInt day, viewDaySeparator zone nowMs m.at ) ]
+                                    localDay p.atLocal /= day
 
                                 Nothing ->
-                                    [ ( "d" ++ String.fromInt day, viewDaySeparator zone nowMs m.at ) ]
+                                    True
 
                         endsGroup =
                             case rest of
                                 n :: _ ->
                                     (n.direction /= m.direction)
                                         || (n.address /= m.address)
-                                        || (n.at - m.at > groupGapMs)
-                                        || (dayKey zone n.at /= day)
+                                        || (n.atLocal - m.atLocal > groupGapMs)
+                                        || (localDay n.atLocal /= day)
 
                                 [] ->
                                     True
                     in
                     step (Just m)
                         rest
-                        (( "m" ++ String.fromInt m.id, viewSmsBubble zone multiNumber endsGroup m )
-                            :: separator
+                        (( "m" ++ String.fromInt m.id, viewSmsBubble multiNumber endsGroup m )
+                            :: (if newDay then
+                                    separator m
+
+                                else
+                                    []
+                               )
                             ++ acc
                         )
     in
     step Nothing messages []
 
 
-viewSmsBubble : Time.Zone -> Bool -> Bool -> SmsMessage -> Html Msg
-viewSmsBubble zone multiNumber endsGroup m =
+viewSmsBubble : Bool -> Bool -> SmsMessage -> Html Msg
+viewSmsBubble multiNumber endsGroup m =
     let
         statusLabel =
             case m.status of
@@ -1520,7 +1598,7 @@ viewSmsBubble zone multiNumber endsGroup m =
         meta =
             String.join " · "
                 (List.filterMap identity
-                    [ Just (clockTime zone m.at)
+                    [ Just (clockTime m.atLocal)
                     , statusLabel
                     , if multiNumber then
                         Just m.address
@@ -1563,64 +1641,107 @@ viewSmsBubble zone multiNumber endsGroup m =
         ]
 
 
-viewDaySeparator : Time.Zone -> Int -> Int -> Html Msg
-viewDaySeparator zone nowMs atMs =
-    div [ class "thread-day mono" ] [ text (dayLabel zone nowMs atMs) ]
+viewDaySeparator : Int -> Int -> Html Msg
+viewDaySeparator nowLocal atLocal =
+    div [ class "thread-day mono" ] [ text (dayLabel nowLocal atLocal) ]
 
 
-dayKey : Time.Zone -> Int -> Int
-dayKey zone ms =
+
+-- CALENDAR (all on wall-clock "local" milliseconds, read with Time.utc)
+
+
+dayMs : Int
+dayMs =
+    24 * 60 * 60 * 1000
+
+
+{-| Calendar day number of a local timestamp.
+-}
+localDay : Int -> Int
+localDay atLocal =
+    floor (toFloat atLocal / toFloat dayMs)
+
+
+{-| Calendar days between two local timestamps: a text at 23:50 yesterday is 1 day ago
+at 00:10 today, however few hours have passed.
+-}
+calendarDaysAgo : Int -> Int -> Int
+calendarDaysAgo nowLocal atLocal =
+    Basics.max 0 (localDay nowLocal - localDay atLocal)
+
+
+daysSinceTouch : Model -> Person -> Maybe Int
+daysSinceTouch model person =
+    Maybe.map (calendarDaysAgo model.nowLocal) person.lastTouchLocal
+
+
+{-| Due once the cadence has passed in calendar days, or straight away if never in touch.
+-}
+isCheckinDue : Model -> Person -> Bool
+isCheckinDue model person =
+    case person.checkinDays of
+        Just cadence ->
+            cadence
+                > 0
+                && (case daysSinceTouch model person of
+                        Just days ->
+                            days >= cadence
+
+                        Nothing ->
+                            True
+                   )
+
+        Nothing ->
+            False
+
+
+decodeNowLocal : Encode.Value -> Int -> Int
+decodeNowLocal value fallback =
+    Decode.decodeValue (Decode.field "now_local" Decode.int) value
+        |> Result.withDefault fallback
+
+
+dayLabel : Int -> Int -> String
+dayLabel nowLocal atLocal =
     let
         posix =
-            Time.millisToPosix ms
+            Time.millisToPosix atLocal
+
+        days =
+            calendarDaysAgo nowLocal atLocal
     in
-    Time.toYear zone posix * 10000 + monthNumber (Time.toMonth zone posix) * 100 + Time.toDay zone posix
-
-
-dayLabel : Time.Zone -> Int -> Int -> String
-dayLabel zone nowMs atMs =
-    let
-        posix =
-            Time.millisToPosix atMs
-
-        key =
-            dayKey zone atMs
-
-        dayMs =
-            24 * 60 * 60 * 1000
-    in
-    if key == dayKey zone nowMs then
+    if days == 0 then
         "Today"
 
-    else if key == dayKey zone (nowMs - dayMs) then
+    else if days == 1 then
         "Yesterday"
 
-    else if nowMs - atMs < 6 * dayMs then
-        weekdayName (Time.toWeekday zone posix)
+    else if days < 7 then
+        weekdayName (Time.toWeekday Time.utc posix)
 
     else
-        String.left 3 (weekdayName (Time.toWeekday zone posix))
+        String.left 3 (weekdayName (Time.toWeekday Time.utc posix))
             ++ " "
-            ++ String.fromInt (Time.toDay zone posix)
+            ++ String.fromInt (Time.toDay Time.utc posix)
             ++ " "
-            ++ monthShort (Time.toMonth zone posix)
-            ++ (if Time.toYear zone posix /= Time.toYear zone (Time.millisToPosix nowMs) then
-                    " " ++ String.fromInt (Time.toYear zone posix)
+            ++ monthShort (Time.toMonth Time.utc posix)
+            ++ (if Time.toYear Time.utc posix /= Time.toYear Time.utc (Time.millisToPosix nowLocal) then
+                    " " ++ String.fromInt (Time.toYear Time.utc posix)
 
                 else
                     ""
                )
 
 
-clockTime : Time.Zone -> Int -> String
-clockTime zone ms =
+clockTime : Int -> String
+clockTime atLocal =
     let
         posix =
-            Time.millisToPosix ms
+            Time.millisToPosix atLocal
     in
-    String.padLeft 2 '0' (String.fromInt (Time.toHour zone posix))
+    String.padLeft 2 '0' (String.fromInt (Time.toHour Time.utc posix))
         ++ ":"
-        ++ String.padLeft 2 '0' (String.fromInt (Time.toMinute zone posix))
+        ++ String.padLeft 2 '0' (String.fromInt (Time.toMinute Time.utc posix))
 
 
 weekdayName : Time.Weekday -> String
@@ -1646,46 +1767,6 @@ weekdayName wd =
 
         Time.Sun ->
             "Sunday"
-
-
-monthNumber : Time.Month -> Int
-monthNumber month =
-    case month of
-        Time.Jan ->
-            1
-
-        Time.Feb ->
-            2
-
-        Time.Mar ->
-            3
-
-        Time.Apr ->
-            4
-
-        Time.May ->
-            5
-
-        Time.Jun ->
-            6
-
-        Time.Jul ->
-            7
-
-        Time.Aug ->
-            8
-
-        Time.Sep ->
-            9
-
-        Time.Oct ->
-            10
-
-        Time.Nov ->
-            11
-
-        Time.Dec ->
-            12
 
 
 monthShort : Time.Month -> String
@@ -1833,6 +1914,47 @@ viewSettingsSheet model =
                     ]
                 ]
             , div [ class "section" ]
+                [ span [ class "section-label" ] [ text "Check-in Presets" ]
+                , p [ class "person-sub wrap" ] [ text "The cadence choices offered on each person. Removing one keeps it for people already using it." ]
+                , if List.isEmpty model.snapshot.cadencePresets then
+                    text ""
+
+                  else
+                    div [ class "chip-row chip-row-wrap" ]
+                        (List.map
+                            (\days ->
+                                button [ class "pill", onClick (RemovePreset days), title "Remove preset" ]
+                                    [ text (formatCadence days ++ " ×") ]
+                            )
+                            model.snapshot.cadencePresets
+                        )
+                , Html.form [ class "inline-form", onSubmit SubmitPreset ]
+                    [ input
+                        [ type_ "text"
+                        , class "input"
+                        , placeholder "Add preset: 21, 3w, 6m, 1y…"
+                        , value model.presetDraft
+                        , onInput SetPresetDraft
+                        , attribute "inputmode" "text"
+                        ]
+                        []
+                    , button
+                        [ type_ "submit"
+                        , class "btn-secondary"
+                        , disabled (parseCadence model.presetDraft == Nothing)
+                        ]
+                        [ text
+                            (case parseCadence model.presetDraft of
+                                Just days ->
+                                    "Add " ++ formatCadence days
+
+                                Nothing ->
+                                    "Add"
+                            )
+                        ]
+                    ]
+                ]
+            , div [ class "section" ]
                 [ span [ class "section-label" ] [ text "Phone Channels" ]
                 , viewPermRow "Contact Book" "Read people directly from Android Contacts" perms.contacts "contacts"
                 , viewPermRow "Text Messages (SMS)" "Read SMS conversation history & recency" perms.sms "sms"
@@ -1902,6 +2024,115 @@ cadenceChip =
     filterChip
 
 
+{-| Presets plus the person's own cadence when it is no longer a preset, ascending.
+-}
+cadenceChoices : List Int -> Maybe Int -> List Int
+cadenceChoices presets current =
+    case current of
+        Just days ->
+            if List.member days presets then
+                presets
+
+            else
+                List.sort (days :: presets)
+
+        Nothing ->
+            presets
+
+
+formatCadence : Int -> String
+formatCadence days =
+    String.fromInt days ++ "d"
+
+
+{-| Reads a cadence typed as days ("21"), or with a unit: d, w, m (30 days), y (365 days).
+-}
+parseCadence : String -> Maybe Int
+parseCadence raw =
+    let
+        cleaned =
+            String.toLower (String.replace " " "" raw)
+
+        withUnit multiplier numberPart =
+            String.toInt numberPart |> Maybe.map ((*) multiplier)
+
+        days =
+            if String.endsWith "d" cleaned then
+                withUnit 1 (String.dropRight 1 cleaned)
+
+            else if String.endsWith "w" cleaned then
+                withUnit 7 (String.dropRight 1 cleaned)
+
+            else if String.endsWith "m" cleaned then
+                withUnit 30 (String.dropRight 1 cleaned)
+
+            else if String.endsWith "y" cleaned then
+                withUnit 365 (String.dropRight 1 cleaned)
+
+            else
+                String.toInt cleaned
+    in
+    days |> Maybe.andThen (\d -> if d >= 1 && d <= 3650 then Just d else Nothing)
+
+
+addTagCmd : String -> String -> Cmd msg
+addTagCmd key tagName =
+    Ports.addTag
+        (Encode.object
+            [ ( "lookupKey", Encode.string key )
+            , ( "tag", Encode.string tagName )
+            ]
+        )
+
+
+{-| Existing tags the person doesn't have yet that match what is typed: those starting
+with it first, then those containing it. With nothing typed, offers existing tags.
+-}
+tagSuggestions : String -> List String -> List String -> List String
+tagSuggestions typed allTags personTags =
+    let
+        query =
+            String.toLower (String.trim typed)
+
+        available =
+            List.filter (\t -> not (List.member t personTags)) allTags
+
+        ( starting, others ) =
+            List.partition (\t -> String.startsWith query (String.toLower t)) available
+    in
+    if String.isEmpty query then
+        List.take 8 available
+
+    else
+        List.take 8 (starting ++ List.filter (\t -> String.contains query (String.toLower t)) others)
+
+
+{-| Uses an existing tag's spelling when the typed text matches it ignoring case.
+-}
+canonicalTag : List String -> String -> String
+canonicalTag allTags typed =
+    allTags
+        |> List.filter (\t -> String.toLower t == String.toLower typed)
+        |> List.head
+        |> Maybe.withDefault typed
+
+
+matchesPeopleFilter : PeopleFilter -> Person -> Bool
+matchesPeopleFilter filter p =
+    case filter of
+        FilterAll ->
+            True
+
+        FilterCheckins ->
+            p.checkinDays /= Nothing
+
+        FilterStarred ->
+            p.starred
+
+        FilterTag t ->
+            List.member t p.tags
+
+
 findPerson : String -> List Person -> Maybe Person
 findPerson key list =
     List.head (List.filter (\p -> p.lookupKey == key) list)
@@ -1923,32 +2154,25 @@ formatDaysAgo days =
         "today"
 
     else if days == 1 then
-        "1d ago"
+        "yesterday"
 
     else
         String.fromInt days ++ "d ago"
 
 
-formatRelativeMs : Int -> Int -> String
-formatRelativeMs nowMs atMs =
+{-| Minutes or hours ago within today; calendar days before that.
+-}
+formatRelativeLocal : Int -> Int -> String
+formatRelativeLocal nowLocal atLocal =
     let
-        diffSec =
-            Basics.max 0 ((nowMs - atMs) // 1000)
-
         diffMin =
-            diffSec // 60
-
-        diffHr =
-            diffMin // 60
-
-        diffDay =
-            diffHr // 24
+            Basics.max 0 ((nowLocal - atLocal) // 60000)
     in
-    if diffDay > 0 then
-        String.fromInt diffDay ++ "d ago"
+    if calendarDaysAgo nowLocal atLocal > 0 then
+        formatDaysAgo (calendarDaysAgo nowLocal atLocal)
 
-    else if diffHr > 0 then
-        String.fromInt diffHr ++ "h ago"
+    else if diffMin >= 60 then
+        String.fromInt (diffMin // 60) ++ "h ago"
 
     else if diffMin > 0 then
         String.fromInt diffMin ++ "m ago"

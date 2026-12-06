@@ -126,8 +126,6 @@ pub struct PersonSummaryDto {
     pub checkin_days: Option<i32>,
     pub last_touch_at: Option<i64>,
     pub last_touch_channel: String,
-    pub days_since_touch: Option<i64>,
-    pub checkin_due: bool,
     pub tags: Vec<String>,
 }
 
@@ -147,6 +145,8 @@ pub struct AppSnapshotDto {
     pub people: Vec<PersonSummaryDto>,
     pub tags: Vec<String>,
     pub reminders: Vec<ReminderDto>,
+    /// Check-in cadence choices offered on a person, in days, ascending.
+    pub cadence_presets: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Serialize)]

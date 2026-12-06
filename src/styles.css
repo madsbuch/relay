@@ -341,6 +341,45 @@ select {
   outline: none;
 }
 
+.search-wrap {
+  position: relative;
+}
+
+.search-wrap .search-input {
+  padding-right: 42px;
+}
+
+/* Hide the WebView's own clear icon; we draw a larger one. */
+.search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: var(--bg-icon-btn-hover);
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .search-input::placeholder {
   color: var(--text-muted);
 }
@@ -462,6 +501,11 @@ select {
 
 .chip-row::-webkit-scrollbar {
   display: none;
+}
+
+.chip-row-wrap {
+  flex-wrap: wrap;
+  overflow-x: visible;
 }
 
 .chip {
@@ -632,6 +676,23 @@ select {
 
 .action-tile-icon {
   font-size: 16px;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.person-sub.wrap {
+  white-space: normal;
+  margin: 0;
 }
 
 /* Forms */

@@ -13,11 +13,14 @@ use crate::models::{
     NewTagRow, NewTouchpointRow, PersonRow, PersonSummaryDto, PersonTagRow, ReminderDto,
     ReminderRow, TagRow, TimelineEventDto, TouchpointRow,
 };
-use crate::schema::{people, person_tags, reminders, tags, touchpoints};
+use crate::schema::{cadence_presets, people, person_tags, reminders, tags, touchpoints};
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 pub const FILE_NAME: &str = "relay.sqlite";
+#[cfg(test)]
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Longest cadence a preset may have: ten years.
+pub const MAX_CADENCE_DAYS: i32 = 3650;
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -160,7 +163,6 @@ pub fn load_snapshot(
     conn: &mut SqliteConnection,
     permissions: PermissionStatus,
 ) -> DbResult<AppSnapshotDto> {
-    let now = now_ms();
 
     let person_rows = people::table
         .order((people::starred.desc(), people::display_name.asc()))
@@ -213,14 +215,8 @@ pub fn load_snapshot(
         .map(|p| {
             let phones: Vec<String> = serde_json::from_str(&p.phones_json).unwrap_or_default();
             let emails: Vec<String> = serde_json::from_str(&p.emails_json).unwrap_or_default();
-            let days_since_touch = p.last_touch_at.map(|at| ((now - at).max(0)) / DAY_MS);
-            let checkin_due = match p.checkin_days {
-                Some(cadence) if cadence > 0 => match days_since_touch {
-                    Some(days) => days >= i64::from(cadence),
-                    None => true,
-                },
-                _ => false,
-            };
+            // "Days since" and "check-in due" are worked out in the UI, in calendar days of
+            // the phone's own time zone, from last_touch_at.
             PersonSummaryDto {
                 lookup_key: p.lookup_key.clone(),
                 display_name: p.display_name.clone(),
@@ -234,8 +230,6 @@ pub fn load_snapshot(
                 checkin_days: p.checkin_days,
                 last_touch_at: p.last_touch_at,
                 last_touch_channel: p.last_touch_channel.clone().unwrap_or_default(),
-                days_since_touch,
-                checkin_due,
                 tags: tags_by_person.remove(&p.lookup_key).unwrap_or_default(),
             }
         })
@@ -261,11 +255,18 @@ pub fn load_snapshot(
         })
         .collect();
 
+    let presets = cadence_presets::table
+        .order(cadence_presets::days.asc())
+        .select(cadence_presets::days)
+        .load::<i32>(conn)
+        .map_err(err)?;
+
     Ok(AppSnapshotDto {
         permissions,
         people: people_dtos,
         tags: tag_rows.into_iter().map(|t| t.name).collect(),
         reminders: reminder_dtos,
+        cadence_presets: presets,
     })
 }
 
@@ -347,6 +348,25 @@ pub fn set_checkin(
     Ok(())
 }
 
+pub fn add_cadence_preset(conn: &mut SqliteConnection, days: i32) -> DbResult<()> {
+    if !(1..=MAX_CADENCE_DAYS).contains(&days) {
+        return Err(format!("A check-in preset must be between 1 and {MAX_CADENCE_DAYS} days"));
+    }
+    diesel::insert_or_ignore_into(cadence_presets::table)
+        .values(cadence_presets::days.eq(days))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+/// Removes a preset. People already on that cadence keep it.
+pub fn remove_cadence_preset(conn: &mut SqliteConnection, days: i32) -> DbResult<()> {
+    diesel::delete(cadence_presets::table.find(days))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
 pub fn save_note(conn: &mut SqliteConnection, lookup_key: &str, note: &str) -> DbResult<()> {
     diesel::update(people::table.find(lookup_key))
         .set(people::personal_note.eq(note.trim()))
@@ -361,11 +381,13 @@ pub fn add_tag(conn: &mut SqliteConnection, lookup_key: &str, raw_tag: &str) -> 
         return Err("Tag name cannot be empty.".into());
     }
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        // Reuse an existing tag whatever its letter case, so "family" joins "Family".
+        let wanted = tag_name.to_lowercase();
         let existing: Option<TagRow> = tags::table
-            .filter(tags::name.eq(tag_name))
             .select(TagRow::as_select())
-            .first(tx)
-            .optional()?;
+            .load(tx)?
+            .into_iter()
+            .find(|t| t.name.to_lowercase() == wanted);
         let tag_id = match existing {
             Some(t) => t.id,
             None => {
@@ -500,6 +522,7 @@ mod tests {
         sync_device_data(&mut conn, &contacts, &touches).expect("sync");
         set_checkin(&mut conn, "k1", Some(7)).expect("set checkin");
         add_tag(&mut conn, "k1", "Design").expect("add tag");
+        add_tag(&mut conn, "k1", " design ").expect("same tag, other case");
         save_note(&mut conn, "k1", "Prefers morning coffee").expect("save note");
         create_reminder(
             &mut conn,
@@ -513,7 +536,8 @@ mod tests {
 
         let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("load");
         assert_eq!(snap.people.len(), 1);
-        assert!(snap.people[0].checkin_due);
+        assert_eq!(snap.people[0].checkin_days, Some(7));
+        assert_eq!(snap.people[0].last_touch_at, Some(now - 10 * DAY_MS));
         assert_eq!(snap.people[0].tags, vec!["Design"]);
         assert_eq!(snap.people[0].personal_note, "Prefers morning coffee");
         assert_eq!(snap.reminders.len(), 1);
@@ -530,8 +554,18 @@ mod tests {
         .expect("log touchpoint");
 
         let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
-        assert!(!snap.people[0].checkin_due);
-        assert_eq!(snap.people[0].days_since_touch, Some(0));
+        assert!(snap.people[0].last_touch_at.unwrap() >= now);
+        assert_eq!(snap.people[0].last_touch_channel, "meeting");
+
+        assert_eq!(snap.cadence_presets, vec![7, 14, 30, 90]);
+        add_cadence_preset(&mut conn, 21).expect("add preset");
+        add_cadence_preset(&mut conn, 21).expect("adding twice is a no-op");
+        remove_cadence_preset(&mut conn, 7).expect("remove preset");
+        assert!(add_cadence_preset(&mut conn, 0).is_err());
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("presets");
+        assert_eq!(snap.cadence_presets, vec![14, 21, 30, 90]);
+        // Removing the 7-day preset leaves the person's 7-day cadence alone.
+        assert_eq!(snap.people[0].checkin_days, Some(7));
 
         let timeline = load_merged_timeline(&mut conn, "k1", vec![]).expect("timeline");
         assert_eq!(timeline.len(), 1);

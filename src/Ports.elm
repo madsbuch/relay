@@ -1,5 +1,6 @@
 port module Ports exposing
-    ( addTag
+    ( addCadencePreset
+    , addTag
     , createReminder
     , loadSmsThread
     , loadTimeline
@@ -12,6 +13,7 @@ port module Ports exposing
     , openDialer
     , openEmail
     , openSms
+    , removeCadencePreset
     , removeTag
     , requestPermission
     , saveNote
@@ -41,6 +43,12 @@ port toggleStar : String -> Cmd msg
 
 
 port setCheckin : Encode.Value -> Cmd msg
+
+
+port addCadencePreset : Int -> Cmd msg
+
+
+port removeCadencePreset : Int -> Cmd msg
 
 
 port saveNote : Encode.Value -> Cmd msg
