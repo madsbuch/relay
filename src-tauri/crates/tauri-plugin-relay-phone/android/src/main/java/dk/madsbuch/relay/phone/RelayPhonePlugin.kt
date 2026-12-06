@@ -146,6 +146,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         RelayEvents.attach(webView)
         RelayEvents.handleIntent(activity.intent)
         WindowInsetsBridge.attach(activity, webView)
+        DataWatcher.attach(activity)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -154,6 +155,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun getPermissions(invoke: Invoke) {
+        DataWatcher.attach(activity)
         invoke.resolve(permissionsObject())
     }
 

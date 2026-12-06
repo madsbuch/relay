@@ -46,6 +46,9 @@ internal object RelayEvents {
         return launch
     }
 
+    /** Texts, calls or contacts changed (DataWatcher). */
+    fun changed(name: String) = dispatch(name)
+
     private fun dispatch(name: String) {
         val view = webView?.get() ?: return
         view.post { view.evaluateJavascript("window.dispatchEvent(new Event('$name'))", null) }

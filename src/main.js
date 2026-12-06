@@ -243,9 +243,44 @@ app.ports.openDefaultAppsSettings.subscribe(() => {
 });
 
 // Native side: texts arrived, were sent or failed.
+// Reactivity: Android reports every change to texts, calls and contacts (DataWatcher.kt),
+// whoever made it. Lists and the open thread reload at once; the snapshot (touches,
+// check-ins, the person's history, the to-do notification) re-syncs once a burst settles.
+let syncTimer = null;
+let syncRunning = false;
+let syncAgain = false;
+
+function scheduleSync(delay = 1200) {
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(runSync, delay);
+}
+
+async function runSync() {
+  if (syncRunning) {
+    syncAgain = true;
+    return;
+  }
+  syncRunning = true;
+  try {
+    await callSnapshot("sync_and_load");
+  } finally {
+    syncRunning = false;
+    if (syncAgain) {
+      syncAgain = false;
+      scheduleSync(0);
+    }
+  }
+}
+
 window.addEventListener("relay:sms-changed", () => {
   app.ports.onSmsChanged.send(null);
+  scheduleSync();
 });
+window.addEventListener("relay:calls-changed", () => scheduleSync());
+window.addEventListener("relay:contacts-changed", () => scheduleSync(3000));
+
+// The clock: "Due", "Today" and "2d ago" move on without a reload.
+window.setInterval(() => app.ports.onClock.send(localMs(Date.now())), 60000);
 
 // Signal: its status, and (when its messages change) the lists and touches.
 async function refreshSignalStatus() {
@@ -495,7 +530,7 @@ window.addEventListener("popstate", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     invoke("signal_resume").catch(() => {});
-    callSnapshot("sync_and_load");
+    scheduleSync(0);
     refreshSims();
   }
 });

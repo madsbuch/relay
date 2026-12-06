@@ -20,6 +20,7 @@ port module Ports exposing
     , onSmsChanged
     , onSmsSent
     , onSims
+    , onClock
     , setSmsSim
     , onSmsThread
     , onSnapshot
@@ -180,3 +181,7 @@ port onSims : (Encode.Value -> msg) -> Sub msg
 
 {-| Picks the SIM texts are sent from; kept across restarts. -}
 port setSmsSim : Int -> Cmd msg
+
+
+{-| The local time (milliseconds, as `now_local`), once a minute. -}
+port onClock : (Int -> msg) -> Sub msg

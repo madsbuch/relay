@@ -478,6 +478,7 @@ type Msg
     | SubmitPreset
     | RemovePreset Int
     | ReceivedSims Encode.Value
+    | ClockTick Int
     | PickSim Int
     | SetNoteDraft String
     | SaveNote String
@@ -702,6 +703,9 @@ update msg model =
 
                 Err _ ->
                     ( model, Cmd.none )
+
+        ClockTick nowLocal ->
+            ( { model | nowLocal = nowLocal }, Cmd.none )
 
         PickSim id ->
             let
@@ -1247,6 +1251,7 @@ subscriptions _ =
         , Ports.onLaunchRequest ReceivedLaunch
         , Ports.onSmsSent ReceivedSmsSent
         , Ports.onSims ReceivedSims
+        , Ports.onClock ClockTick
         , Ports.onError ReceivedError
         , Ports.onNavBack NavigateBack
         , Ports.onSignalStatus ReceivedSignalStatus
