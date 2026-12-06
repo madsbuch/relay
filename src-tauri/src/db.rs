@@ -1,20 +1,23 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
+use tauri_plugin_relay_phone::models::{ChannelEvent, DeviceContact, PermissionStatus, PhoneTouch};
 
 use crate::models::{
-    ChannelDto, ChannelRow, ContactDto, ContactHandleDto, ContactHandleRow, ContactRow,
-    CreateChannelInput, CreateContactInput, MessageDto, MessageRow, NewChannelRow,
-    NewContactHandleRow, NewContactRow, OverviewDto,
+    AppSnapshotDto, CreateReminderInput, LogTouchpointInput, NewPersonRow, NewReminderRow,
+    NewTagRow, NewTouchpointRow, PersonRow, PersonSummaryDto, PersonTagRow, ReminderDto,
+    ReminderRow, TagRow, TimelineEventDto, TouchpointRow,
 };
-use crate::schema::{channels, contact_handles, contacts, messages};
+use crate::schema::{people, person_tags, reminders, tags, touchpoints};
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 pub const FILE_NAME: &str = "relay.sqlite";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -22,7 +25,22 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("Database: {e}")
 }
 
-/// Open (or create) the SQLite database and apply all embedded Diesel migrations.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn phone_suffix(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 5 {
+        return None;
+    }
+    let start = digits.len().saturating_sub(7);
+    Some(digits[start..].to_string())
+}
+
 pub fn open(path: &Path) -> DbResult<SqliteConnection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(err)?;
@@ -50,248 +68,473 @@ pub fn open_in_memory() -> DbResult<SqliteConnection> {
     Ok(conn)
 }
 
-pub fn load_overview(conn: &mut SqliteConnection) -> DbResult<OverviewDto> {
-    let channel_rows = channels::table
-        .order(channels::id.asc())
-        .select(ChannelRow::as_select())
-        .load(conn)
-        .map_err(err)?;
-
-    let contact_rows = contacts::table
-        .order((contacts::starred.desc(), contacts::display_name.asc()))
-        .select(ContactRow::as_select())
-        .load(conn)
-        .map_err(err)?;
-
-    let handle_rows = contact_handles::table
-        .order((contact_handles::is_primary.desc(), contact_handles::id.asc()))
-        .select(ContactHandleRow::as_select())
-        .load(conn)
-        .map_err(err)?;
-
-    let message_rows = messages::table
-        .order(messages::sent_at.desc())
-        .limit(200)
-        .select(MessageRow::as_select())
-        .load(conn)
-        .map_err(err)?;
-
-    let mut handles_by_contact: HashMap<i32, Vec<ContactHandleDto>> = HashMap::new();
-    for h in handle_rows {
-        handles_by_contact
-            .entry(h.contact_id)
-            .or_default()
-            .push(ContactHandleDto {
-                id: h.id,
-                channel_kind: h.channel_kind,
-                handle: h.handle,
-                is_primary: h.is_primary != 0,
-            });
-    }
-
-    let channel_map: HashMap<i32, &ChannelRow> = channel_rows.iter().map(|c| (c.id, c)).collect();
-    let contact_map: HashMap<i32, &ContactRow> = contact_rows.iter().map(|c| (c.id, c)).collect();
-
-    let channel_dtos = channel_rows
-        .iter()
-        .map(|c| ChannelDto {
-            id: c.id,
-            kind: c.kind.clone(),
-            label: c.label.clone(),
-            account_handle: c.account_handle.clone(),
-            status: c.status.clone(),
-        })
-        .collect();
-
-    let contact_dtos = contact_rows
-        .iter()
-        .map(|c| ContactDto {
-            id: c.id,
-            display_name: c.display_name.clone(),
-            notes: c.notes.clone(),
-            starred: c.starred != 0,
-            handles: handles_by_contact.remove(&c.id).unwrap_or_default(),
-        })
-        .collect();
-
-    let message_dtos = message_rows
-        .into_iter()
-        .map(|m| {
-            let (channel_kind, channel_label) = channel_map
-                .get(&m.channel_id)
-                .map(|c| (c.kind.clone(), c.label.clone()))
-                .unwrap_or_else(|| ("unknown".to_string(), "Unknown".to_string()));
-            let contact_name = m
-                .contact_id
-                .and_then(|cid| contact_map.get(&cid))
-                .map(|c| c.display_name.clone())
-                .unwrap_or_else(|| "Unknown".to_string());
-            MessageDto {
-                id: m.id,
-                channel_id: m.channel_id,
-                channel_kind,
-                channel_label,
-                contact_id: m.contact_id,
-                contact_name,
-                direction: m.direction,
-                body: m.body,
-                read: m.read != 0,
-                sent_at: m.sent_at,
-            }
-        })
-        .collect();
-
-    Ok(OverviewDto {
-        channels: channel_dtos,
-        contacts: contact_dtos,
-        messages: message_dtos,
-    })
-}
-
-pub fn create_contact(
+/// Mirror device contacts and latest phone channel touches into SQLite without overwriting
+/// user-managed Relay fields (starred, check-in cadence, personal notes, tags, reminders).
+pub fn sync_device_data(
     conn: &mut SqliteConnection,
-    input: &CreateContactInput,
-) -> DbResult<OverviewDto> {
-    let display_name = input.display_name.trim();
-    if display_name.is_empty() {
-        return Err("Contact display name cannot be empty.".into());
+    contacts: &[DeviceContact],
+    touches: &[PhoneTouch],
+) -> DbResult<()> {
+    let mut touch_by_suffix: HashMap<&str, (i64, &str)> = HashMap::new();
+    for t in touches {
+        let entry = touch_by_suffix
+            .entry(t.phone_suffix.as_str())
+            .or_insert((t.at, t.channel.as_str()));
+        if t.at > entry.0 {
+            *entry = (t.at, t.channel.as_str());
+        }
     }
+
+    let existing_rows = people::table
+        .select(PersonRow::as_select())
+        .load(conn)
+        .map_err(err)?;
+    let existing_map: HashMap<String, PersonRow> = existing_rows
+        .into_iter()
+        .map(|r| (r.lookup_key.clone(), r))
+        .collect();
 
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
-        let inserted: ContactRow = diesel::insert_into(contacts::table)
-            .values(NewContactRow {
-                display_name,
-                notes: input.notes.trim(),
-            })
-            .returning(ContactRow::as_returning())
-            .get_result(tx)?;
+        for c in contacts {
+            let mut best_touch: Option<(i64, String)> = existing_map
+                .get(&c.lookup_key)
+                .and_then(|r| r.last_touch_at.map(|at| (at, r.last_touch_channel.clone().unwrap_or_default())));
 
-        let handle = input.handle.trim();
-        if !handle.is_empty() {
-            diesel::insert_into(contact_handles::table)
-                .values(NewContactHandleRow {
-                    contact_id: inserted.id,
-                    channel_kind: input.channel_kind.trim(),
-                    handle,
-                    is_primary: 1,
-                })
-                .execute(tx)?;
+            for phone in &c.phones {
+                if let Some(sfx) = phone_suffix(phone) {
+                    if let Some(&(at, ch)) = touch_by_suffix.get(sfx.as_str()) {
+                        if best_touch.as_ref().map(|(prev, _)| at > *prev).unwrap_or(true) {
+                            best_touch = Some((at, ch.to_string()));
+                        }
+                    }
+                }
+            }
+
+            let phones_json = serde_json::to_string(&c.phones).unwrap_or_else(|_| "[]".into());
+            let emails_json = serde_json::to_string(&c.emails).unwrap_or_else(|_| "[]".into());
+            let device_note = c.note.as_deref().unwrap_or("");
+            let last_at = best_touch.as_ref().map(|(at, _)| *at);
+            let last_ch = best_touch.as_ref().map(|(_, ch)| ch.as_str());
+
+            if existing_map.contains_key(&c.lookup_key) {
+                diesel::update(people::table.find(&c.lookup_key))
+                    .set((
+                        people::display_name.eq(&c.name),
+                        people::given_name.eq(c.given_name.as_deref()),
+                        people::family_name.eq(c.family_name.as_deref()),
+                        people::company.eq(c.company.as_deref()),
+                        people::job_title.eq(c.job_title.as_deref()),
+                        people::phones_json.eq(&phones_json),
+                        people::emails_json.eq(&emails_json),
+                        people::device_note.eq(device_note),
+                        people::last_touch_at.eq(last_at),
+                        people::last_touch_channel.eq(last_ch),
+                    ))
+                    .execute(tx)?;
+            } else {
+                diesel::insert_into(people::table)
+                    .values(NewPersonRow {
+                        lookup_key: &c.lookup_key,
+                        display_name: &c.name,
+                        given_name: c.given_name.as_deref(),
+                        family_name: c.family_name.as_deref(),
+                        company: c.company.as_deref(),
+                        job_title: c.job_title.as_deref(),
+                        phones_json: &phones_json,
+                        emails_json: &emails_json,
+                        device_note,
+                        last_touch_at: last_at,
+                        last_touch_channel: last_ch,
+                    })
+                    .execute(tx)?;
+            }
         }
-
         Ok(())
     })
     .map_err(err)?;
 
-    load_overview(conn)
+    Ok(())
 }
 
-pub fn toggle_contact_star(
+pub fn load_snapshot(
     conn: &mut SqliteConnection,
-    contact_id: i32,
-) -> DbResult<OverviewDto> {
-    let current: i32 = contacts::table
-        .find(contact_id)
-        .select(contacts::starred)
-        .first(conn)
+    permissions: PermissionStatus,
+) -> DbResult<AppSnapshotDto> {
+    let now = now_ms();
+
+    let person_rows = people::table
+        .order((people::starred.desc(), people::display_name.asc()))
+        .select(PersonRow::as_select())
+        .load(conn)
         .map_err(err)?;
 
-    let next = if current == 0 { 1 } else { 0 };
-    diesel::update(contacts::table.find(contact_id))
-        .set(contacts::starred.eq(next))
-        .execute(conn)
+    let tag_rows = tags::table
+        .order(tags::name.asc())
+        .select(TagRow::as_select())
+        .load(conn)
         .map_err(err)?;
 
-    load_overview(conn)
-}
+    let person_tag_rows = person_tags::table
+        .select(PersonTagRow::as_select())
+        .load(conn)
+        .map_err(err)?;
 
-pub fn create_channel(
-    conn: &mut SqliteConnection,
-    input: &CreateChannelInput,
-) -> DbResult<OverviewDto> {
-    let label = input.label.trim();
-    let account_handle = input.account_handle.trim();
-    if label.is_empty() || account_handle.is_empty() {
-        return Err("Channel label and account handle are required.".into());
+    let reminder_rows = reminders::table
+        .order((reminders::completed.asc(), reminders::id.desc()))
+        .select(ReminderRow::as_select())
+        .load(conn)
+        .map_err(err)?;
+
+    let tag_name_by_id: HashMap<i32, String> = tag_rows
+        .iter()
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+
+    let mut tags_by_person: HashMap<String, Vec<String>> = HashMap::new();
+    for pt in person_tag_rows {
+        if let Some(name) = tag_name_by_id.get(&pt.tag_id) {
+            tags_by_person
+                .entry(pt.lookup_key)
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    for list in tags_by_person.values_mut() {
+        list.sort();
     }
 
-    diesel::insert_into(channels::table)
-        .values(NewChannelRow {
-            kind: input.kind.trim(),
-            label,
-            account_handle,
-            status: "ready",
+    let name_by_key: HashMap<&str, &str> = person_rows
+        .iter()
+        .map(|p| (p.lookup_key.as_str(), p.display_name.as_str()))
+        .collect();
+
+    let people_dtos = person_rows
+        .iter()
+        .map(|p| {
+            let phones: Vec<String> = serde_json::from_str(&p.phones_json).unwrap_or_default();
+            let emails: Vec<String> = serde_json::from_str(&p.emails_json).unwrap_or_default();
+            let days_since_touch = p.last_touch_at.map(|at| ((now - at).max(0)) / DAY_MS);
+            let checkin_due = match p.checkin_days {
+                Some(cadence) if cadence > 0 => match days_since_touch {
+                    Some(days) => days >= i64::from(cadence),
+                    None => true,
+                },
+                _ => false,
+            };
+            PersonSummaryDto {
+                lookup_key: p.lookup_key.clone(),
+                display_name: p.display_name.clone(),
+                company: p.company.clone().unwrap_or_default(),
+                job_title: p.job_title.clone().unwrap_or_default(),
+                phones,
+                emails,
+                device_note: p.device_note.clone(),
+                personal_note: p.personal_note.clone(),
+                starred: p.starred != 0,
+                checkin_days: p.checkin_days,
+                last_touch_at: p.last_touch_at,
+                last_touch_channel: p.last_touch_channel.clone().unwrap_or_default(),
+                days_since_touch,
+                checkin_due,
+                tags: tags_by_person.remove(&p.lookup_key).unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    let reminder_dtos = reminder_rows
+        .into_iter()
+        .map(|r| {
+            let person_name = r
+                .lookup_key
+                .as_deref()
+                .and_then(|k| name_by_key.get(k).copied())
+                .unwrap_or("")
+                .to_string();
+            ReminderDto {
+                id: r.id,
+                lookup_key: r.lookup_key,
+                person_name,
+                title: r.title,
+                due_at: r.due_at,
+                completed: r.completed != 0,
+            }
+        })
+        .collect();
+
+    Ok(AppSnapshotDto {
+        permissions,
+        people: people_dtos,
+        tags: tag_rows.into_iter().map(|t| t.name).collect(),
+        reminders: reminder_dtos,
+    })
+}
+
+pub fn phones_for_person(conn: &mut SqliteConnection, lookup_key: &str) -> DbResult<Vec<String>> {
+    let raw: String = people::table
+        .find(lookup_key)
+        .select(people::phones_json)
+        .first(conn)
+        .map_err(err)?;
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn load_merged_timeline(
+    conn: &mut SqliteConnection,
+    lookup_key: &str,
+    phone_events: Vec<ChannelEvent>,
+) -> DbResult<Vec<TimelineEventDto>> {
+    let logged = touchpoints::table
+        .filter(touchpoints::lookup_key.eq(lookup_key))
+        .order(touchpoints::at.desc())
+        .select(TouchpointRow::as_select())
+        .load(conn)
+        .map_err(err)?;
+
+    let mut events: Vec<TimelineEventDto> = Vec::with_capacity(phone_events.len() + logged.len());
+
+    for (idx, ev) in phone_events.into_iter().enumerate() {
+        events.push(TimelineEventDto {
+            id: format!("phone:{}:{}:{}", ev.channel, ev.at, idx),
+            channel: ev.channel,
+            kind: ev.kind,
+            direction: ev.direction,
+            at: ev.at,
+            body: ev.body,
+            duration_seconds: ev.duration_seconds,
+        });
+    }
+
+    for row in logged {
+        events.push(TimelineEventDto {
+            id: format!("logged:{}", row.id),
+            channel: "log".into(),
+            kind: row.kind,
+            direction: "logged".into(),
+            at: row.at,
+            body: row.body,
+            duration_seconds: 0,
+        });
+    }
+
+    events.sort_by(|a, b| b.at.cmp(&a.at));
+    Ok(events)
+}
+
+pub fn toggle_star(conn: &mut SqliteConnection, lookup_key: &str) -> DbResult<()> {
+    let current: i32 = people::table
+        .find(lookup_key)
+        .select(people::starred)
+        .first(conn)
+        .map_err(err)?;
+    let next = if current == 0 { 1 } else { 0 };
+    diesel::update(people::table.find(lookup_key))
+        .set(people::starred.eq(next))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+pub fn set_checkin(
+    conn: &mut SqliteConnection,
+    lookup_key: &str,
+    days: Option<i32>,
+) -> DbResult<()> {
+    let normalized = days.filter(|&d| d > 0);
+    diesel::update(people::table.find(lookup_key))
+        .set(people::checkin_days.eq(normalized))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+pub fn save_note(conn: &mut SqliteConnection, lookup_key: &str, note: &str) -> DbResult<()> {
+    diesel::update(people::table.find(lookup_key))
+        .set(people::personal_note.eq(note.trim()))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+pub fn add_tag(conn: &mut SqliteConnection, lookup_key: &str, raw_tag: &str) -> DbResult<()> {
+    let tag_name = raw_tag.trim();
+    if tag_name.is_empty() {
+        return Err("Tag name cannot be empty.".into());
+    }
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        let existing: Option<TagRow> = tags::table
+            .filter(tags::name.eq(tag_name))
+            .select(TagRow::as_select())
+            .first(tx)
+            .optional()?;
+        let tag_id = match existing {
+            Some(t) => t.id,
+            None => {
+                let inserted: TagRow = diesel::insert_into(tags::table)
+                    .values(NewTagRow { name: tag_name })
+                    .returning(TagRow::as_returning())
+                    .get_result(tx)?;
+                inserted.id
+            }
+        };
+        diesel::insert_or_ignore_into(person_tags::table)
+            .values(PersonTagRow {
+                lookup_key: lookup_key.to_string(),
+                tag_id,
+            })
+            .execute(tx)?;
+        Ok(())
+    })
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn remove_tag(conn: &mut SqliteConnection, lookup_key: &str, tag_name: &str) -> DbResult<()> {
+    if let Some(tag) = tags::table
+        .filter(tags::name.eq(tag_name.trim()))
+        .select(TagRow::as_select())
+        .first(conn)
+        .optional()
+        .map_err(err)?
+    {
+        diesel::delete(
+            person_tags::table
+                .filter(person_tags::lookup_key.eq(lookup_key))
+                .filter(person_tags::tag_id.eq(tag.id)),
+        )
+        .execute(conn)
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -> DbResult<()> {
+    let body = input.body.trim();
+    if body.is_empty() {
+        return Err("Touchpoint note cannot be empty.".into());
+    }
+    let kind = if input.kind.trim().is_empty() {
+        "meeting"
+    } else {
+        input.kind.trim()
+    };
+    let at = now_ms();
+
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        diesel::insert_into(touchpoints::table)
+            .values(NewTouchpointRow {
+                lookup_key: &input.lookup_key,
+                kind,
+                body,
+                at,
+            })
+            .execute(tx)?;
+
+        diesel::update(people::table.find(&input.lookup_key))
+            .set((
+                people::last_touch_at.eq(Some(at)),
+                people::last_touch_channel.eq(Some(kind)),
+            ))
+            .execute(tx)?;
+        Ok(())
+    })
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput) -> DbResult<()> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err("Reminder text cannot be empty.".into());
+    }
+    diesel::insert_into(reminders::table)
+        .values(NewReminderRow {
+            lookup_key: input.lookup_key.as_deref().filter(|s| !s.trim().is_empty()),
+            title,
+            due_at: input.due_at.trim(),
         })
         .execute(conn)
         .map_err(err)?;
-
-    load_overview(conn)
+    Ok(())
 }
 
-pub fn mark_message_read(conn: &mut SqliteConnection, message_id: i32) -> DbResult<OverviewDto> {
-    diesel::update(messages::table.find(message_id))
-        .set(messages::read.eq(1))
+pub fn toggle_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
+    let current: i32 = reminders::table
+        .find(id)
+        .select(reminders::completed)
+        .first(conn)
+        .map_err(err)?;
+    let next = if current == 0 { 1 } else { 0 };
+    diesel::update(reminders::table.find(id))
+        .set(reminders::completed.eq(next))
         .execute(conn)
         .map_err(err)?;
-
-    load_overview(conn)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::NewMessageRow;
 
     #[test]
-    fn migrations_and_crud_work() {
+    fn sync_checkins_tags_touchpoints_and_reminders() {
         let mut conn = open_in_memory().expect("open in-memory db");
+        let now = now_ms();
 
-        let overview = create_channel(
+        let contacts = vec![DeviceContact {
+            lookup_key: "k1".into(),
+            name: "Freja Lindholm".into(),
+            given_name: Some("Freja".into()),
+            family_name: Some("Lindholm".into()),
+            phones: vec!["+45 20 41 88 12".into()],
+            emails: vec!["freja@nordic.dk".into()],
+            company: Some("Nordic Studio".into()),
+            job_title: Some("Partner".into()),
+            note: None,
+        }];
+        let touches = vec![PhoneTouch {
+            phone_suffix: "0418812".into(),
+            at: now - 10 * DAY_MS,
+            channel: "sms".into(),
+        }];
+
+        sync_device_data(&mut conn, &contacts, &touches).expect("sync");
+        set_checkin(&mut conn, "k1", Some(7)).expect("set checkin");
+        add_tag(&mut conn, "k1", "Design").expect("add tag");
+        save_note(&mut conn, "k1", "Prefers morning coffee").expect("save note");
+        create_reminder(
             &mut conn,
-            &CreateChannelInput {
-                kind: "email".into(),
-                label: "Personal".into(),
-                account_handle: "mads@example.dk".into(),
+            &CreateReminderInput {
+                lookup_key: Some("k1".into()),
+                title: "Send prototype link".into(),
+                due_at: "Friday".into(),
             },
         )
-        .expect("create channel");
-        assert_eq!(overview.channels.len(), 1);
-        let channel_id = overview.channels[0].id;
+        .expect("create reminder");
 
-        let overview = create_contact(
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("load");
+        assert_eq!(snap.people.len(), 1);
+        assert!(snap.people[0].checkin_due);
+        assert_eq!(snap.people[0].tags, vec!["Design"]);
+        assert_eq!(snap.people[0].personal_note, "Prefers morning coffee");
+        assert_eq!(snap.reminders.len(), 1);
+        assert_eq!(snap.reminders[0].person_name, "Freja Lindholm");
+
+        log_touchpoint(
             &mut conn,
-            &CreateContactInput {
-                display_name: "Ada Lovelace".into(),
-                notes: "Mathematician".into(),
-                channel_kind: "email".into(),
-                handle: "ada@example.org".into(),
+            &LogTouchpointInput {
+                lookup_key: "k1".into(),
+                kind: "meeting".into(),
+                body: "Caught up at Prolog".into(),
             },
         )
-        .expect("create contact");
-        assert_eq!(overview.contacts.len(), 1);
-        assert_eq!(overview.contacts[0].handles.len(), 1);
-        assert!(!overview.contacts[0].starred);
-        let contact_id = overview.contacts[0].id;
+        .expect("log touchpoint");
 
-        let overview = toggle_contact_star(&mut conn, contact_id).expect("star contact");
-        assert!(overview.contacts[0].starred);
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
+        assert!(!snap.people[0].checkin_due);
+        assert_eq!(snap.people[0].days_since_touch, Some(0));
 
-        diesel::insert_into(messages::table)
-            .values(NewMessageRow {
-                channel_id,
-                contact_id: Some(contact_id),
-                direction: "inbound",
-                body: "Hello from Relay",
-                read: 0,
-            })
-            .execute(&mut conn)
-            .expect("insert message");
-
-        let overview = load_overview(&mut conn).expect("load overview");
-        assert_eq!(overview.messages.len(), 1);
-        assert!(!overview.messages[0].read);
-        assert_eq!(overview.messages[0].contact_name, "Ada Lovelace");
-
-        let overview = mark_message_read(&mut conn, overview.messages[0].id).expect("mark read");
-        assert!(overview.messages[0].read);
+        let timeline = load_merged_timeline(&mut conn, "k1", vec![]).expect("timeline");
+        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline[0].body, "Caught up at Prolog");
     }
 }

@@ -4,12 +4,47 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0F766E" />
+    <meta name="theme-color" content="#030404" />
+    <meta name="color-scheme" content="dark light" />
     <title>Relay</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("relay.theme") || "system";
+          var sysDark =
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var resolved =
+            pref === "light" || pref === "dark"
+              ? pref
+              : sysDark
+                ? "dark"
+                : "light";
+          document.documentElement.dataset.theme = resolved;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute(
+              "content",
+              resolved === "light" ? "#f4f7f5" : "#030404"
+            );
+          }
+        } catch (_) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
   </head>
   <body>
+    <div class="bg-canvas bg-canvas--dark" aria-hidden="true"></div>
+    <div class="bg-canvas bg-canvas--light" aria-hidden="true"></div>
+    <div class="noir-atmosphere" aria-hidden="true">
+      <div class="smoke smoke--1"></div>
+      <div class="smoke smoke--2"></div>
+    </div>
+    <div class="vignette" aria-hidden="true"></div>
+    <div class="grain" aria-hidden="true"></div>
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

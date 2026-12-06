@@ -1,32 +1,80 @@
 port module Ports exposing
-    ( createChannel
-    , createContact
-    , markMessageRead
+    ( addTag
+    , createReminder
+    , loadTimeline
+    , logTouchpoint
     , onError
-    , onOverview
-    , requestOverview
-    , toggleContactStar
+    , onSnapshot
+    , onTimeline
+    , openContact
+    , openDialer
+    , openEmail
+    , openSms
+    , removeTag
+    , requestPermission
+    , saveNote
+    , setCheckin
+    , setTheme
+    , syncAndLoad
+    , toggleReminder
+    , toggleStar
     )
 
 import Json.Encode as Encode
 
 
-port requestOverview : () -> Cmd msg
+port syncAndLoad : () -> Cmd msg
 
 
-port createContact : Encode.Value -> Cmd msg
+port requestPermission : String -> Cmd msg
 
 
-port toggleContactStar : Int -> Cmd msg
+port loadTimeline : String -> Cmd msg
 
 
-port createChannel : Encode.Value -> Cmd msg
+port toggleStar : String -> Cmd msg
 
 
-port markMessageRead : Int -> Cmd msg
+port setCheckin : Encode.Value -> Cmd msg
 
 
-port onOverview : (Encode.Value -> msg) -> Sub msg
+port saveNote : Encode.Value -> Cmd msg
+
+
+port addTag : Encode.Value -> Cmd msg
+
+
+port removeTag : Encode.Value -> Cmd msg
+
+
+port logTouchpoint : Encode.Value -> Cmd msg
+
+
+port createReminder : Encode.Value -> Cmd msg
+
+
+port toggleReminder : Int -> Cmd msg
+
+
+port openContact : String -> Cmd msg
+
+
+port openSms : Encode.Value -> Cmd msg
+
+
+port openDialer : String -> Cmd msg
+
+
+port openEmail : String -> Cmd msg
+
+
+port setTheme : String -> Cmd msg
+
+
+port onSnapshot : (Encode.Value -> msg) -> Sub msg
+
+
+port onTimeline : (Encode.Value -> msg) -> Sub msg
 
 
 port onError : (String -> msg) -> Sub msg

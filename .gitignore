@@ -8,6 +8,7 @@ src/elm-compiled.js
 src-tauri/target/
 src-tauri/gen/android/
 src-tauri/gen/apple/
+.tauri/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

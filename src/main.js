@@ -2,35 +2,147 @@ import "./styles.css";
 import { invoke } from "@tauri-apps/api/core";
 import { Elm } from "./elm-compiled.js";
 
+function readThemePref() {
+  try {
+    return localStorage.getItem("relay.theme") || "system";
+  } catch {
+    return "system";
+  }
+}
+
+function applyTheme(pref, animate) {
+  try {
+    localStorage.setItem("relay.theme", pref);
+  } catch {
+    // ignore storage errors
+  }
+  const sysDark =
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolved =
+    pref === "light" || pref === "dark" ? pref : sysDark ? "dark" : "light";
+
+  if (animate) {
+    document.documentElement.classList.add("theme-transitioning");
+    window.setTimeout(() => {
+      document.documentElement.classList.remove("theme-transitioning");
+    }, 580);
+  }
+
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute("content", resolved === "light" ? "#f4f7f5" : "#030404");
+  }
+}
+
 const app = Elm.Main.init({
   node: document.getElementById("app"),
+  flags: {
+    themePref: readThemePref(),
+    nowMs: Date.now(),
+  },
 });
 
-async function callBackend(cmd, payload = {}) {
+async function callSnapshot(cmd, payload = {}) {
   try {
-    const overview = await invoke(cmd, payload);
-    app.ports.onOverview.send(overview);
+    const snap = await invoke(cmd, payload);
+    app.ports.onSnapshot.send(snap);
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
 }
 
-app.ports.requestOverview.subscribe(() => {
-  callBackend("list_overview");
+async function callVoid(cmd, payload = {}) {
+  try {
+    await invoke(cmd, payload);
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
+}
+
+app.ports.syncAndLoad.subscribe(() => {
+  callSnapshot("sync_and_load");
 });
 
-app.ports.createContact.subscribe((input) => {
-  callBackend("create_contact", { input });
+app.ports.requestPermission.subscribe((kind) => {
+  callSnapshot("request_permission", { kind });
 });
 
-app.ports.toggleContactStar.subscribe((contactId) => {
-  callBackend("toggle_contact_star", { contactId });
+app.ports.loadTimeline.subscribe(async (lookupKey) => {
+  try {
+    const events = await invoke("get_person_timeline", { lookupKey });
+    app.ports.onTimeline.send({ lookupKey, events });
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
 });
 
-app.ports.createChannel.subscribe((input) => {
-  callBackend("create_channel", { input });
+app.ports.toggleStar.subscribe((lookupKey) => {
+  callSnapshot("toggle_star", { lookupKey });
 });
 
-app.ports.markMessageRead.subscribe((messageId) => {
-  callBackend("mark_message_read", { messageId });
+app.ports.setCheckin.subscribe(({ lookupKey, days }) => {
+  callSnapshot("set_checkin", { lookupKey, days });
 });
+
+app.ports.saveNote.subscribe(({ lookupKey, note }) => {
+  callSnapshot("save_note", { lookupKey, note });
+});
+
+app.ports.addTag.subscribe(({ lookupKey, tag }) => {
+  callSnapshot("add_tag", { lookupKey, tag });
+});
+
+app.ports.removeTag.subscribe(({ lookupKey, tag }) => {
+  callSnapshot("remove_tag", { lookupKey, tag });
+});
+
+app.ports.logTouchpoint.subscribe((input) => {
+  callSnapshot("log_touchpoint", { input });
+});
+
+app.ports.createReminder.subscribe((input) => {
+  callSnapshot("create_reminder", { input });
+});
+
+app.ports.toggleReminder.subscribe((id) => {
+  callSnapshot("toggle_reminder", { id });
+});
+
+app.ports.openContact.subscribe((lookupKey) => {
+  callVoid("open_contact", { lookupKey });
+});
+
+app.ports.openSms.subscribe(({ phone, body }) => {
+  callVoid("open_sms", { phone, body });
+});
+
+app.ports.openDialer.subscribe((phone) => {
+  callVoid("open_dialer", { phone });
+});
+
+app.ports.openEmail.subscribe((email) => {
+  callVoid("open_email", { email });
+});
+
+app.ports.setTheme.subscribe((pref) => {
+  applyTheme(pref, true);
+});
+
+// Re-sync contacts & channels whenever the app returns to foreground.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    callSnapshot("sync_and_load");
+  }
+});
+
+if (window.matchMedia) {
+  window
+    .matchMedia("(prefers-color-scheme: dark)")
+    .addEventListener("change", () => {
+      if (readThemePref() === "system") {
+        applyTheme("system", true);
+      }
+    });
+}

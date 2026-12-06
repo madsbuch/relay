@@ -46,13 +46,78 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    people (lookup_key) {
+        lookup_key -> Text,
+        display_name -> Text,
+        given_name -> Nullable<Text>,
+        family_name -> Nullable<Text>,
+        company -> Nullable<Text>,
+        job_title -> Nullable<Text>,
+        phones_json -> Text,
+        emails_json -> Text,
+        device_note -> Text,
+        personal_note -> Text,
+        starred -> Integer,
+        checkin_days -> Nullable<Integer>,
+        last_touch_at -> Nullable<BigInt>,
+        last_touch_channel -> Nullable<Text>,
+        updated_at -> Text,
+    }
+}
+
+diesel::table! {
+    person_tags (lookup_key, tag_id) {
+        lookup_key -> Text,
+        tag_id -> Integer,
+    }
+}
+
+diesel::table! {
+    reminders (id) {
+        id -> Integer,
+        lookup_key -> Nullable<Text>,
+        title -> Text,
+        due_at -> Text,
+        completed -> Integer,
+        created_at -> Text,
+    }
+}
+
+diesel::table! {
+    tags (id) {
+        id -> Integer,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    touchpoints (id) {
+        id -> Integer,
+        lookup_key -> Text,
+        kind -> Text,
+        body -> Text,
+        at -> BigInt,
+        created_at -> Text,
+    }
+}
+
 diesel::joinable!(contact_handles -> contacts (contact_id));
 diesel::joinable!(messages -> channels (channel_id));
 diesel::joinable!(messages -> contacts (contact_id));
+diesel::joinable!(person_tags -> people (lookup_key));
+diesel::joinable!(person_tags -> tags (tag_id));
+diesel::joinable!(reminders -> people (lookup_key));
+diesel::joinable!(touchpoints -> people (lookup_key));
 
 diesel::allow_tables_to_appear_in_same_query!(
     channels,
     contact_handles,
     contacts,
     messages,
+    people,
+    person_tags,
+    reminders,
+    tags,
+    touchpoints,
 );

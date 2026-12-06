@@ -1,158 +1,175 @@
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
+use tauri_plugin_relay_phone::models::PermissionStatus;
 
-use crate::schema::{channels, contact_handles, contacts, messages};
-
-#[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = channels)]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ChannelRow {
-    pub id: i32,
-    pub kind: String,
-    pub label: String,
-    pub account_handle: String,
-    pub status: String,
-    #[allow(dead_code)]
-    pub created_at: String,
-}
-
-#[derive(Debug, Insertable)]
-#[diesel(table_name = channels)]
-pub struct NewChannelRow<'a> {
-    pub kind: &'a str,
-    pub label: &'a str,
-    pub account_handle: &'a str,
-    pub status: &'a str,
-}
+use crate::schema::{people, person_tags, reminders, tags, touchpoints};
 
 #[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = contacts)]
+#[diesel(table_name = people)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContactRow {
-    pub id: i32,
+pub struct PersonRow {
+    pub lookup_key: String,
     pub display_name: String,
-    pub notes: String,
-    pub starred: i32,
     #[allow(dead_code)]
-    pub created_at: String,
+    pub given_name: Option<String>,
+    #[allow(dead_code)]
+    pub family_name: Option<String>,
+    pub company: Option<String>,
+    pub job_title: Option<String>,
+    pub phones_json: String,
+    pub emails_json: String,
+    pub device_note: String,
+    pub personal_note: String,
+    pub starred: i32,
+    pub checkin_days: Option<i32>,
+    pub last_touch_at: Option<i64>,
+    pub last_touch_channel: Option<String>,
     #[allow(dead_code)]
     pub updated_at: String,
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = contacts)]
-pub struct NewContactRow<'a> {
+#[diesel(table_name = people)]
+pub struct NewPersonRow<'a> {
+    pub lookup_key: &'a str,
     pub display_name: &'a str,
-    pub notes: &'a str,
+    pub given_name: Option<&'a str>,
+    pub family_name: Option<&'a str>,
+    pub company: Option<&'a str>,
+    pub job_title: Option<&'a str>,
+    pub phones_json: &'a str,
+    pub emails_json: &'a str,
+    pub device_note: &'a str,
+    pub last_touch_at: Option<i64>,
+    pub last_touch_channel: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = contact_handles)]
+#[diesel(table_name = tags)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContactHandleRow {
+pub struct TagRow {
     pub id: i32,
-    pub contact_id: i32,
-    pub channel_kind: String,
-    pub handle: String,
-    pub is_primary: i32,
-    #[allow(dead_code)]
-    pub created_at: String,
+    pub name: String,
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = contact_handles)]
-pub struct NewContactHandleRow<'a> {
-    pub contact_id: i32,
-    pub channel_kind: &'a str,
-    pub handle: &'a str,
-    pub is_primary: i32,
+#[diesel(table_name = tags)]
+pub struct NewTagRow<'a> {
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable, Insertable)]
+#[diesel(table_name = person_tags)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct PersonTagRow {
+    pub lookup_key: String,
+    pub tag_id: i32,
 }
 
 #[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = messages)]
+#[diesel(table_name = touchpoints)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct MessageRow {
+pub struct TouchpointRow {
     pub id: i32,
-    pub channel_id: i32,
-    pub contact_id: Option<i32>,
-    pub direction: String,
+    #[allow(dead_code)]
+    pub lookup_key: String,
+    pub kind: String,
     pub body: String,
-    pub read: i32,
-    pub sent_at: String,
+    pub at: i64,
     #[allow(dead_code)]
     pub created_at: String,
 }
 
 #[derive(Debug, Insertable)]
-#[diesel(table_name = messages)]
-pub struct NewMessageRow<'a> {
-    pub channel_id: i32,
-    pub contact_id: Option<i32>,
-    pub direction: &'a str,
+#[diesel(table_name = touchpoints)]
+pub struct NewTouchpointRow<'a> {
+    pub lookup_key: &'a str,
+    pub kind: &'a str,
     pub body: &'a str,
-    pub read: i32,
+    pub at: i64,
 }
 
-// --- DTOs exchanged with the Elm frontend ---
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChannelDto {
+#[derive(Debug, Clone, Queryable, Selectable)]
+#[diesel(table_name = reminders)]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+pub struct ReminderRow {
     pub id: i32,
-    pub kind: String,
-    pub label: String,
-    pub account_handle: String,
-    pub status: String,
+    pub lookup_key: Option<String>,
+    pub title: String,
+    pub due_at: String,
+    pub completed: i32,
+    #[allow(dead_code)]
+    pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ContactHandleDto {
-    pub id: i32,
-    pub channel_kind: String,
-    pub handle: String,
-    pub is_primary: bool,
+#[derive(Debug, Insertable)]
+#[diesel(table_name = reminders)]
+pub struct NewReminderRow<'a> {
+    pub lookup_key: Option<&'a str>,
+    pub title: &'a str,
+    pub due_at: &'a str,
 }
 
+// --- DTOs exchanged with Elm ---
+
 #[derive(Debug, Clone, Serialize)]
-pub struct ContactDto {
-    pub id: i32,
+pub struct PersonSummaryDto {
+    pub lookup_key: String,
     pub display_name: String,
-    pub notes: String,
+    pub company: String,
+    pub job_title: String,
+    pub phones: Vec<String>,
+    pub emails: Vec<String>,
+    pub device_note: String,
+    pub personal_note: String,
     pub starred: bool,
-    pub handles: Vec<ContactHandleDto>,
+    pub checkin_days: Option<i32>,
+    pub last_touch_at: Option<i64>,
+    pub last_touch_channel: String,
+    pub days_since_touch: Option<i64>,
+    pub checkin_due: bool,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct MessageDto {
+pub struct ReminderDto {
     pub id: i32,
-    pub channel_id: i32,
-    pub channel_kind: String,
-    pub channel_label: String,
-    pub contact_id: Option<i32>,
-    pub contact_name: String,
-    pub direction: String,
-    pub body: String,
-    pub read: bool,
-    pub sent_at: String,
+    pub lookup_key: Option<String>,
+    pub person_name: String,
+    pub title: String,
+    pub due_at: String,
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct OverviewDto {
-    pub channels: Vec<ChannelDto>,
-    pub contacts: Vec<ContactDto>,
-    pub messages: Vec<MessageDto>,
+pub struct AppSnapshotDto {
+    pub permissions: PermissionStatus,
+    pub people: Vec<PersonSummaryDto>,
+    pub tags: Vec<String>,
+    pub reminders: Vec<ReminderDto>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateContactInput {
-    pub display_name: String,
-    pub notes: String,
-    pub channel_kind: String,
-    pub handle: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateChannelInput {
+#[derive(Debug, Clone, Serialize)]
+pub struct TimelineEventDto {
+    pub id: String,
+    pub channel: String,
     pub kind: String,
-    pub label: String,
-    pub account_handle: String,
+    pub direction: String,
+    pub at: i64,
+    pub body: String,
+    pub duration_seconds: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LogTouchpointInput {
+    pub lookup_key: String,
+    pub kind: String,
+    pub body: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateReminderInput {
+    pub lookup_key: Option<String>,
+    pub title: String,
+    pub due_at: String,
 }

@@ -21,6 +21,7 @@ diesel = { version = "2.4", default-features = false, features = ["sqlite", "ret
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
 # SQLite compiled into the app so desktop and Android share the exact same version.
 libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+tauri-plugin-relay-phone = { path = "crates/tauri-plugin-relay-phone" }
 
 [profile.release]
 codegen-units = 1

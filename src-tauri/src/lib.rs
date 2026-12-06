@@ -5,66 +5,248 @@ mod schema;
 use std::sync::Mutex;
 
 use diesel::sqlite::SqliteConnection;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_relay_phone::RelayPhoneExt;
 
-use crate::models::{CreateChannelInput, CreateContactInput, OverviewDto};
+use crate::models::{AppSnapshotDto, CreateReminderInput, LogTouchpointInput, TimelineEventDto};
 
 struct AppState {
     conn: Mutex<SqliteConnection>,
 }
 
-fn lock_db<'a>(state: &'a State<'a, AppState>) -> Result<std::sync::MutexGuard<'a, SqliteConnection>, String> {
+fn lock_db<'a>(
+    state: &'a State<'a, AppState>,
+) -> Result<std::sync::MutexGuard<'a, SqliteConnection>, String> {
     state
         .conn
         .lock()
         .map_err(|_| "Database lock poisoned".to_string())
 }
 
-#[tauri::command]
-fn list_overview(state: State<'_, AppState>) -> Result<OverviewDto, String> {
-    let mut conn = lock_db(&state)?;
-    db::load_overview(&mut conn)
+async fn sync_and_snapshot(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+) -> Result<AppSnapshotDto, String> {
+    let phone = app.relay_phone();
+    let perms = phone.permissions().await.map_err(|e| e.to_string())?;
+    let contacts = if perms.contacts {
+        phone.list_contacts().await.map_err(|e| e.to_string())?
+    } else {
+        vec![]
+    };
+    let touches = if perms.sms || perms.calls {
+        phone.latest_touches().await.map_err(|e| e.to_string())?
+    } else {
+        vec![]
+    };
+
+    let mut conn = lock_db(state)?;
+    if !contacts.is_empty() {
+        db::sync_device_data(&mut conn, &contacts, &touches)?;
+    }
+    db::load_snapshot(&mut conn, perms)
 }
 
 #[tauri::command]
-fn create_contact(
+async fn sync_and_load(
+    app: AppHandle,
     state: State<'_, AppState>,
-    input: CreateContactInput,
-) -> Result<OverviewDto, String> {
-    let mut conn = lock_db(&state)?;
-    db::create_contact(&mut conn, &input)
+) -> Result<AppSnapshotDto, String> {
+    sync_and_snapshot(&app, &state).await
 }
 
 #[tauri::command]
-fn toggle_contact_star(
+async fn request_permission(
+    app: AppHandle,
     state: State<'_, AppState>,
-    contact_id: i32,
-) -> Result<OverviewDto, String> {
-    let mut conn = lock_db(&state)?;
-    db::toggle_contact_star(&mut conn, contact_id)
+    kind: String,
+) -> Result<AppSnapshotDto, String> {
+    app.relay_phone()
+        .request_permission(&kind)
+        .await
+        .map_err(|e| e.to_string())?;
+    sync_and_snapshot(&app, &state).await
 }
 
 #[tauri::command]
-fn create_channel(
+async fn get_person_timeline(
+    app: AppHandle,
     state: State<'_, AppState>,
-    input: CreateChannelInput,
-) -> Result<OverviewDto, String> {
+    lookup_key: String,
+) -> Result<Vec<TimelineEventDto>, String> {
+    let phones = {
+        let mut conn = lock_db(&state)?;
+        db::phones_for_person(&mut conn, &lookup_key)?
+    };
+    let phone_events = app
+        .relay_phone()
+        .person_history(phones)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut conn = lock_db(&state)?;
-    db::create_channel(&mut conn, &input)
+    db::load_merged_timeline(&mut conn, &lookup_key, phone_events)
 }
 
 #[tauri::command]
-fn mark_message_read(
+async fn toggle_star(
+    app: AppHandle,
     state: State<'_, AppState>,
-    message_id: i32,
-) -> Result<OverviewDto, String> {
+    lookup_key: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::toggle_star(&mut conn, &lookup_key)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
     let mut conn = lock_db(&state)?;
-    db::mark_message_read(&mut conn, message_id)
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn set_checkin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    days: Option<i32>,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::set_checkin(&mut conn, &lookup_key, days)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn save_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    note: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::save_note(&mut conn, &lookup_key, &note)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn add_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    tag: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::add_tag(&mut conn, &lookup_key, &tag)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn remove_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    tag: String,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::remove_tag(&mut conn, &lookup_key, &tag)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn log_touchpoint(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: LogTouchpointInput,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::log_touchpoint(&mut conn, &input)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn create_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateReminderInput,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::create_reminder(&mut conn, &input)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn toggle_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i32,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::toggle_reminder(&mut conn, id)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn open_contact(app: AppHandle, lookup_key: String) -> Result<(), String> {
+    app.relay_phone()
+        .open_contact(&lookup_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_sms(app: AppHandle, phone: String, body: String) -> Result<(), String> {
+    app.relay_phone()
+        .open_sms(&phone, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_dialer(app: AppHandle, phone: String) -> Result<(), String> {
+    app.relay_phone()
+        .open_dialer(&phone)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_email(app: AppHandle, email: String) -> Result<(), String> {
+    app.relay_phone()
+        .open_email(&email)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_relay_phone::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -78,11 +260,21 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_overview,
-            create_contact,
-            toggle_contact_star,
-            create_channel,
-            mark_message_read,
+            sync_and_load,
+            request_permission,
+            get_person_timeline,
+            toggle_star,
+            set_checkin,
+            save_note,
+            add_tag,
+            remove_tag,
+            log_touchpoint,
+            create_reminder,
+            toggle_reminder,
+            open_contact,
+            open_sms,
+            open_dialer,
+            open_email,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Relay");

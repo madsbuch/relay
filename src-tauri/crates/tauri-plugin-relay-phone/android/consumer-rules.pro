@@ -1,0 +1,1 @@
+-keep class dk.madsbuch.relay.phone.** { *; }
