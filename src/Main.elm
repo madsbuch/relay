@@ -74,6 +74,7 @@ type alias Person =
     , lastTouchChannel : String
     , lastTouchLocal : Maybe Int
     , tags : List String
+    , signalThread : Maybe String
     }
 
 
@@ -125,6 +126,7 @@ or one Android conversation, by thread id (0 when there are no messages yet) and
 type ThreadTarget
     = PersonThread String
     | ConversationThread Int String
+    | SignalThread String
 
 
 {-| A full-screen page above the tabs. The one showing is derived from the model
@@ -159,7 +161,10 @@ type alias SmsThreadPage =
 {-| The latest text of one Android conversation, for the Messages tab.
 -}
 type alias Conversation =
-    { threadId : Int
+    { channel : String
+    , threadKey : String
+    , title : String
+    , threadId : Int
     , address : String
     , atLocal : Int
     , direction : String
@@ -169,6 +174,24 @@ type alias Conversation =
     }
 
 
+{-| Signal, linked as a device of the user's phone. See Rust `signal::SignalStatus`.
+-}
+type alias SignalStatus =
+    { state : String
+    , linkUrl : Maybe String
+    , linkQr : Maybe String
+    , phone : Maybe String
+    , connected : Bool
+    , synced : Bool
+    , error : Maybe String
+    }
+
+
+signalOff : SignalStatus
+signalOff =
+    { state = "off", linkUrl = Nothing, linkQr = Nothing, phone = Nothing, connected = False, synced = False, error = Nothing }
+
+
 type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
@@ -176,6 +199,10 @@ type alias Model =
     , backStack : List Screen
     , conversations : List Conversation
     , conversationsLoaded : Bool
+    , channelFilter : String
+    , channelMenuOpen : Bool
+    , signal : SignalStatus
+    , confirmUnlink : Bool
     , newMessageTo : Maybe String
     , pendingLaunch : Maybe ( String, String )
     , peopleFilter : PeopleFilter
@@ -225,6 +252,10 @@ init flags =
       , backStack = []
       , conversations = []
       , conversationsLoaded = False
+      , channelFilter = "all"
+      , channelMenuOpen = False
+      , signal = signalOff
+      , confirmUnlink = False
       , newMessageTo = Nothing
       , pendingLaunch = Nothing
       , peopleFilter = FilterAll
@@ -288,6 +319,7 @@ personDecoder =
         |> andMap (Decode.field "last_touch_channel" Decode.string)
         |> andMap (Decode.field "last_touch_local" (Decode.nullable Decode.int))
         |> andMap (Decode.field "tags" (Decode.list Decode.string))
+        |> andMap (Decode.oneOf [ Decode.field "signal_thread" (Decode.nullable Decode.string), Decode.succeed Nothing ])
 
 
 reminderDecoder : Decoder Reminder
@@ -354,14 +386,33 @@ smsThreadPageDecoder =
 
 conversationDecoder : Decoder Conversation
 conversationDecoder =
-    Decode.map7 Conversation
-        (Decode.field "thread_id" Decode.int)
-        (Decode.field "address" Decode.string)
-        (Decode.field "at_local" Decode.int)
-        (Decode.field "direction" Decode.string)
-        (Decode.field "status" Decode.string)
-        (Decode.field "snippet" Decode.string)
-        (Decode.field "unread" Decode.int)
+    Decode.succeed Conversation
+        |> andMap (Decode.oneOf [ Decode.field "channel" Decode.string, Decode.succeed "sms" ])
+        |> andMap (Decode.oneOf [ Decode.field "thread_key" Decode.string, Decode.succeed "" ])
+        |> andMap (Decode.oneOf [ Decode.field "title" Decode.string, Decode.succeed "" ])
+        |> andMap (Decode.field "thread_id" Decode.int)
+        |> andMap (Decode.field "address" Decode.string)
+        |> andMap (Decode.field "at_local" Decode.int)
+        |> andMap (Decode.field "direction" Decode.string)
+        |> andMap (Decode.field "status" Decode.string)
+        |> andMap (Decode.field "snippet" Decode.string)
+        |> andMap (Decode.field "unread" Decode.int)
+
+
+signalStatusDecoder : Decoder SignalStatus
+signalStatusDecoder =
+    let
+        optional name =
+            Decode.oneOf [ Decode.field name (Decode.nullable Decode.string), Decode.succeed Nothing ]
+    in
+    Decode.succeed SignalStatus
+        |> andMap (Decode.field "state" Decode.string)
+        |> andMap (optional "link_url")
+        |> andMap (optional "link_qr")
+        |> andMap (optional "phone")
+        |> andMap (Decode.oneOf [ Decode.field "connected" Decode.bool, Decode.succeed False ])
+        |> andMap (Decode.oneOf [ Decode.field "synced" Decode.bool, Decode.succeed False ])
+        |> andMap (optional "error")
 
 
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
@@ -428,13 +479,24 @@ type Msg
     | SetNewMessageTo String
     | CancelNewMessage
     | StartThreadWith ThreadTarget
+    | OpenSignalThread String
+    | ToggleChannelMenu
+    | SetChannelFilter String
+    | ReceivedSignalStatus Encode.Value
+    | SignalLink
+    | SignalCancelLink
+    | SignalUnlink
+    | SetConfirmUnlink Bool
+    | ShareSignalCode
+    | CopySignalLink
+    | OpenSignalSettings
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing }
+            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -729,7 +791,11 @@ update msg model =
             openThread (PersonThread key) "" model
 
         OpenConversation convo ->
-            openThread (targetForAddress model.snapshot.people convo.threadId convo.address) "" model
+            if convo.channel == "signal" then
+                openThread (SignalThread convo.threadKey) "" model
+
+            else
+                openThread (targetForAddress model.snapshot.people convo.threadId convo.address) "" model
 
         StartThreadWith target ->
             openThread target "" { model | newMessageTo = Nothing }
@@ -846,9 +912,17 @@ update msg model =
                     let
                         body =
                             String.trim thread.draft
+
+                        to =
+                            case thread.target of
+                                SignalThread key ->
+                                    Just ( "", Encode.string key )
+
+                                _ ->
+                                    replyAddress model thread |> Maybe.map (\a -> ( a, Encode.null ))
                     in
-                    case replyAddress model thread of
-                        Just to ->
+                    case to of
+                        Just ( address, signalThread ) ->
                             if String.isEmpty body || thread.sending then
                                 ( model, Cmd.none )
 
@@ -857,7 +931,8 @@ update msg model =
                                 , Ports.sendSms
                                     (Encode.object
                                         [ ( "requestKey", Encode.string (threadKey thread.target) )
-                                        , ( "to", Encode.string to )
+                                        , ( "to", Encode.string address )
+                                        , ( "signalThread", signalThread )
                                         , ( "body", Encode.string body )
                                         ]
                                     )
@@ -907,6 +982,54 @@ update msg model =
 
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
+
+        OpenSignalThread key ->
+            openThread (SignalThread key) "" model
+
+        ToggleChannelMenu ->
+            ( { model | channelMenuOpen = not model.channelMenuOpen }, Cmd.none )
+
+        SetChannelFilter channel ->
+            ( { model | channelFilter = channel, channelMenuOpen = False }, Cmd.none )
+
+        ReceivedSignalStatus value ->
+            case Decode.decodeValue signalStatusDecoder value of
+                Ok status ->
+                    ( { model
+                        | signal = status
+                        , confirmUnlink = model.confirmUnlink && status.state == "linked"
+                      }
+                    , Cmd.none
+                    )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        SignalLink ->
+            ( { model | signal = { signalOff | state = "linking" } }, Ports.signalLink () )
+
+        SignalCancelLink ->
+            ( model, Ports.signalCancelLink () )
+
+        SignalUnlink ->
+            ( { model | confirmUnlink = False }, Ports.signalUnlink () )
+
+        SetConfirmUnlink on ->
+            ( { model | confirmUnlink = on }, Cmd.none )
+
+        ShareSignalCode ->
+            case model.signal.linkQr of
+                Just qr ->
+                    ( model, Ports.shareImage { dataUrl = qr, fileName = "relay-signal-link.png", text = signalShareText } )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        CopySignalLink ->
+            ( model, Maybe.map Ports.copyText model.signal.linkUrl |> Maybe.withDefault Cmd.none )
+
+        OpenSignalSettings ->
+            ( { model | showSettings = True, channelMenuOpen = False }, Cmd.none )
 
 
 
@@ -1082,6 +1205,7 @@ subscriptions _ =
         , Ports.onSmsSent ReceivedSmsSent
         , Ports.onError ReceivedError
         , Ports.onNavBack NavigateBack
+        , Ports.onSignalStatus ReceivedSignalStatus
         ]
 
 
@@ -1291,6 +1415,7 @@ viewMonitor model =
                     [ channelPill "Contacts" perms.contacts
                     , channelPill "SMS" perms.sms
                     , channelPill "Call Log" perms.calls
+                    , channelPill "Signal" (model.signal.state == "linked")
                     ]
                 ]
             ]
@@ -1520,7 +1645,15 @@ viewPersonPage model person =
                         ]
                     ]
                 ]
-            , div [ class "action-grid" ]
+            , div
+                [ class
+                    (if person.signalThread /= Nothing then
+                        "action-grid action-grid-5"
+
+                     else
+                        "action-grid"
+                    )
+                ]
                 [ button
                     [ class "action-tile"
                     , disabled (primaryPhone == Nothing)
@@ -1545,6 +1678,15 @@ viewPersonPage model person =
                     [ span [ class "action-tile-icon" ] [ text "✉" ]
                     , span [] [ text "Email" ]
                     ]
+                , case person.signalThread of
+                    Just key ->
+                        button [ class "action-tile", onClick (OpenSignalThread key) ]
+                            [ span [ class "action-tile-icon signal-icon" ] [ text "◉" ]
+                            , span [] [ text "Signal" ]
+                            ]
+
+                    Nothing ->
+                        text ""
                 , button [ class "action-tile", onClick ToggleLogForm ]
                     [ span [ class "action-tile-icon" ] [ text "+" ]
                     , span [] [ text "Log" ]
@@ -1695,19 +1837,40 @@ viewPersonPage model person =
                         [ p [] [ text "No texts, calls, or logged check-ins with this person yet." ] ]
 
                   else
-                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowLocal person.lookupKey) model.timeline)
+                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowLocal person) model.timeline)
                 ]
             ]
         ]
 
 
-viewTimelineEvent : Int -> String -> TimelineEvent -> Html Msg
-viewTimelineEvent nowLocal lookupKey ev =
+viewTimelineEvent : Int -> Person -> TimelineEvent -> Html Msg
+viewTimelineEvent nowLocal person ev =
     let
         ageLabel =
             formatRelativeLocal nowLocal ev.atLocal
     in
-    if ev.kind == "text" then
+    if ev.channel == "signal" then
+        div
+            [ class
+                (if ev.direction == "outgoing" then
+                    "bubble-wrap outgoing clickable signal"
+
+                 else
+                    "bubble-wrap incoming clickable signal"
+                )
+            , case person.signalThread of
+                Just key ->
+                    onClick (OpenSignalThread key)
+
+                Nothing ->
+                    class ""
+            , title "Open Signal chat"
+            ]
+            [ div [ class "bubble" ] [ text ev.body ]
+            , span [ class "bubble-meta mono" ] [ text ("Signal · " ++ ageLabel) ]
+            ]
+
+    else if ev.kind == "text" then
         div
             [ class
                 (if ev.direction == "outgoing" then
@@ -1716,7 +1879,7 @@ viewTimelineEvent nowLocal lookupKey ev =
                  else
                     "bubble-wrap incoming clickable"
                 )
-            , onClick (OpenSmsThread lookupKey)
+            , onClick (OpenSmsThread person.lookupKey)
             , title "Open conversation"
             ]
             [ div [ class "bubble" ] [ text ev.body ]
@@ -1753,6 +1916,9 @@ threadKey target =
         ConversationThread threadId address ->
             "t:" ++ String.fromInt threadId ++ ":" ++ address
 
+        SignalThread key ->
+            "s:" ++ key
+
 
 {-| Clear the unread count of the conversations an opened thread covers, so the
 list and the dock badge agree before the next reload.
@@ -1762,6 +1928,17 @@ markConversationsRead model target conversations =
     let
         covers convo =
             case target of
+                SignalThread key ->
+                    convo.threadKey == key
+
+                _ ->
+                    convo.channel == "sms" && coversSms convo
+
+        coversSms convo =
+            case target of
+                SignalThread _ ->
+                    False
+
                 PersonThread key ->
                     case findPerson key model.snapshot.people of
                         Just person ->
@@ -1803,6 +1980,14 @@ targetFields target =
             [ ( "lookupKey", Encode.string key )
             , ( "threadId", Encode.null )
             , ( "address", Encode.null )
+            , ( "signalThread", Encode.null )
+            ]
+
+        SignalThread key ->
+            [ ( "lookupKey", Encode.null )
+            , ( "threadId", Encode.null )
+            , ( "address", Encode.null )
+            , ( "signalThread", Encode.string key )
             ]
 
         ConversationThread threadId address ->
@@ -1815,6 +2000,7 @@ targetFields target =
                     Encode.null
               )
             , ( "address", Encode.string address )
+            , ( "signalThread", Encode.null )
             ]
 
 
@@ -1921,6 +2107,16 @@ threadPerson model thread =
         ConversationThread _ address ->
             personForAddress model.snapshot.people address
 
+        SignalThread key ->
+            signalPerson model key
+
+
+{-| The person whose 1:1 Signal chat this is.
+-}
+signalPerson : Model -> String -> Maybe Person
+signalPerson model key =
+    model.snapshot.people |> List.filter (\p -> p.signalThread == Just key) |> List.head
+
 
 {-| Where a reply goes: the number they last texted from, else their first number.
 Senders without a number (e.g. "PostNord") can't be replied to.
@@ -1939,6 +2135,9 @@ replyAddress model thread =
             case thread.target of
                 ConversationThread _ address ->
                     Just address
+
+                SignalThread key ->
+                    signalPerson model key |> Maybe.andThen (.phones >> List.head)
 
                 PersonThread key ->
                     case lastIncoming of
@@ -2034,11 +2233,36 @@ viewSmsThread model thread =
                 ( Nothing, PersonThread _ ) ->
                     ( "Conversation", "" )
 
+                ( Nothing, SignalThread key ) ->
+                    case findConversation model key of
+                        Just convo ->
+                            ( convo.title, convo.address )
+
+                        Nothing ->
+                            ( "Signal", "" )
+
         reply =
             replyAddress model thread
 
+        threadChannel =
+            case thread.target of
+                SignalThread _ ->
+                    "Signal"
+
+                _ ->
+                    "SMS"
+
+        isGroup =
+            case thread.target of
+                SignalThread key ->
+                    String.startsWith "g:" key
+
+                _ ->
+                    False
+
+        -- Label who sent each message: in groups, and when a person texts from several numbers.
         multiNumber =
-            (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
+            isGroup || (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
     in
     div [ class "shell" ]
         [ header [ class "topbar thread-topbar" ]
@@ -2066,7 +2290,16 @@ viewSmsThread model thread =
                         ]
                     , div [ class "person-info" ]
                         [ div [ class "person-name" ] [ text threadTitle ]
-                        , div [ class "person-sub mono" ] [ text subtitle ]
+                        , div [ class "person-sub mono" ]
+                            [ span [ class ("channel-tag channel-" ++ String.toLower threadChannel) ] [ text threadChannel ]
+                            , text
+                                (if String.isEmpty subtitle then
+                                    ""
+
+                                 else
+                                    " " ++ subtitle
+                                )
+                            ]
                         ]
                     ]
                 , case reply of
@@ -2103,6 +2336,46 @@ viewComposer model thread reply =
         perms =
             model.snapshot.permissions
     in
+    case thread.target of
+        SignalThread _ ->
+            if model.signal.state == "linked" then
+                Html.form [ class "composer", onSubmit SendSms ]
+                    [ textarea
+                        [ class "composer-input"
+                        , placeholder "Signal message"
+                        , value thread.draft
+                        , onInput SetSmsDraft
+                        , rows (composerRows thread.draft)
+                        , spellcheck True
+                        ]
+                        []
+                    , button
+                        [ type_ "submit"
+                        , class "btn-primary composer-send"
+                        , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
+                        ]
+                        [ text
+                            (if thread.sending then
+                                "…"
+
+                             else
+                                "Send"
+                            )
+                        ]
+                    ]
+
+            else
+                div [ class "composer-fallback" ]
+                    [ p [ class "composer-note" ] [ text "Signal isn't linked." ]
+                    , button [ class "link-btn", onClick OpenSignalSettings ] [ text "Link Signal" ]
+                    ]
+
+        _ ->
+            viewSmsComposer model thread reply perms
+
+
+viewSmsComposer : Model -> SmsThread -> Maybe String -> Permissions -> Html Msg
+viewSmsComposer model thread reply perms =
     case reply of
         Nothing ->
             p [ class "composer-note" ] [ text "This sender doesn't accept replies." ]
@@ -2267,7 +2540,7 @@ viewSmsBubble multiNumber endsGroup m =
                 (List.filterMap identity
                     [ Just (clockTime m.atLocal)
                     , statusLabel
-                    , if multiNumber then
+                    , if multiNumber && not (String.isEmpty m.address) then
                         Just m.address
 
                       else
@@ -2586,9 +2859,14 @@ viewMessages model =
                     ]
                 , button [ class "btn-primary", onClick msg ] [ text buttonText ]
                 ]
+        showSms =
+            model.channelFilter /= "signal"
+
+        shown =
+            List.filter (inChannel model.channelFilter) model.conversations
     in
     div [ class "section" ]
-        [ if perms.defaultSms then
+        [ if perms.defaultSms || not showSms then
             text ""
 
           else
@@ -2601,17 +2879,17 @@ viewMessages model =
                     , button [ class "btn-primary", onClick RequestDefaultSms ] [ text "Make default" ]
                     ]
                 ]
-        , if not perms.sms then
+        , if not perms.sms && showSms then
             permissionBanner "Connect text messages" "Allow SMS access to see your conversations." "Allow" (RequestPermission "sms")
 
           else
             text ""
-        , if perms.defaultSms && not perms.canSend then
+        , if perms.defaultSms && not perms.canSend && showSms then
             permissionBanner "Allow sending" "Let Relay send and receive texts." "Allow" (RequestPermission "send")
 
           else
             text ""
-        , if perms.defaultSms && not perms.notifications then
+        , if perms.defaultSms && not perms.notifications && showSms then
             permissionBanner "Turn on notifications" "So new texts alert you." "Allow" (RequestPermission "notifications")
 
           else
@@ -2620,11 +2898,144 @@ viewMessages model =
         , if not model.conversationsLoaded then
             div [ class "empty-card" ] [ p [] [ text "Loading conversations…" ] ]
 
-          else if List.isEmpty model.conversations then
-            div [ class "empty-card" ] [ p [] [ text "No text messages yet." ] ]
+          else if model.channelFilter == "signal" && model.signal.state /= "linked" then
+            div [ class "empty-card" ]
+                [ p [] [ text "Signal isn't linked yet." ]
+                , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Link Signal" ]
+                ]
+
+          else if List.isEmpty shown then
+            div [ class "empty-card" ]
+                [ p []
+                    [ text
+                        (case model.channelFilter of
+                            "signal" ->
+                                "No Signal messages since Relay was linked."
+
+                            "sms" ->
+                                "No text messages yet."
+
+                            _ ->
+                                "No messages yet."
+                        )
+                    ]
+                ]
 
           else
-            div [ class "card-list" ] (List.map (viewConversationRow model) model.conversations)
+            div [ class "card-list" ] (List.map (viewConversationRow model) shown)
+        ]
+
+
+{-| The channels the Messages tab can show, with their names.
+-}
+messageChannels : List ( String, String )
+messageChannels =
+    [ ( "all", "All" ), ( "sms", "SMS" ), ( "signal", "Signal" ) ]
+
+
+channelName : String -> String
+channelName key =
+    messageChannels
+        |> List.filter (\( k, _ ) -> k == key)
+        |> List.head
+        |> Maybe.map Tuple.second
+        |> Maybe.withDefault key
+
+
+inChannel : String -> Conversation -> Bool
+inChannel channel convo =
+    channel == "all" || convo.channel == channel
+
+
+findConversation : Model -> String -> Maybe Conversation
+findConversation model key =
+    model.conversations |> List.filter (\c -> c.threadKey == key) |> List.head
+
+
+{-| A menu on the right of the Messages header that unrolls into the channels,
+each with its unread count.
+-}
+viewChannelMenu : Model -> Html Msg
+viewChannelMenu model =
+    let
+        unreadIn channel =
+            model.conversations |> List.filter (inChannel channel) |> List.map .unread |> List.sum
+
+        countBadge n =
+            if n > 0 then
+                span [ class "convo-badge mono" ]
+                    [ text
+                        (if n > 99 then
+                            "99+"
+
+                         else
+                            String.fromInt n
+                        )
+                    ]
+
+            else
+                text ""
+
+        option ( key, label ) =
+            let
+                notLinked =
+                    key == "signal" && model.signal.state /= "linked"
+            in
+            button
+                [ class
+                    (if key == model.channelFilter then
+                        "channel-option active"
+
+                     else
+                        "channel-option"
+                    )
+                , onClick
+                    (if notLinked then
+                        OpenSignalSettings
+
+                     else
+                        SetChannelFilter key
+                    )
+                ]
+                [ span [ class ("channel-dot channel-" ++ key) ] []
+                , span [ class "channel-option-label" ] [ text label ]
+                , if notLinked then
+                    span [ class "person-sub" ] [ text "Link →" ]
+
+                  else
+                    countBadge (unreadIn key)
+                ]
+    in
+    div [ class "channel-menu-wrap" ]
+        [ button
+            [ class
+                (if model.channelMenuOpen then
+                    "btn-secondary channel-menu-btn open"
+
+                 else
+                    "btn-secondary channel-menu-btn"
+                )
+            , onClick ToggleChannelMenu
+            , attribute "aria-expanded"
+                (if model.channelMenuOpen then
+                    "true"
+
+                 else
+                    "false"
+                )
+            ]
+            [ span [ class ("channel-dot channel-" ++ model.channelFilter) ] []
+            , text (channelName model.channelFilter)
+            , span [ class "channel-caret" ] [ text "▾" ]
+            ]
+        , if model.channelMenuOpen then
+            div []
+                [ div [ class "menu-backdrop", onClick ToggleChannelMenu ] []
+                , div [ class "channel-menu" ] (List.map option messageChannels)
+                ]
+
+          else
+            text ""
         ]
 
 
@@ -2633,14 +3044,28 @@ viewNewMessage model =
     case model.newMessageTo of
         Nothing ->
             div [ class "section-header" ]
-                [ span [ class "section-label" ] [ text "Conversations" ]
-                , button [ class "btn-secondary", onClick StartNewMessage ] [ text "+ New message" ]
+                [ span [ class "section-label" ]
+                    [ text
+                        (if model.channelFilter == "all" then
+                            "Conversations"
+
+                         else
+                            channelName model.channelFilter
+                        )
+                    ]
+                , div [ class "header-actions" ]
+                    [ viewChannelMenu model
+                    , button [ class "btn-secondary", onClick StartNewMessage, title "New message" ] [ text "+ New" ]
+                    ]
                 ]
 
         Just query ->
             let
                 q =
                     String.toLower (String.trim query)
+
+                signalMode =
+                    model.channelFilter == "signal"
 
                 matches =
                     if String.isEmpty q then
@@ -2650,7 +3075,12 @@ viewNewMessage model =
                         model.snapshot.people
                             |> List.filter
                                 (\p ->
-                                    not (List.isEmpty p.phones)
+                                    (if signalMode then
+                                        p.signalThread /= Nothing
+
+                                     else
+                                        not (List.isEmpty p.phones)
+                                    )
                                         && (String.contains q (String.toLower p.displayName)
                                                 || List.any (\ph -> String.contains (String.filter Char.isDigit q) (String.filter Char.isDigit ph) && String.length (String.filter Char.isDigit q) >= 3) p.phones
                                            )
@@ -2670,7 +3100,15 @@ viewNewMessage model =
             in
             div [ class "card section" ]
                 [ div [ class "section-header" ]
-                    [ span [ class "section-label" ] [ text "New message" ]
+                    [ span [ class "section-label" ]
+                        [ text
+                            (if signalMode then
+                                "New Signal message"
+
+                             else
+                                "New message"
+                            )
+                        ]
                     , button [ class "link-btn", onClick CancelNewMessage ] [ text "Cancel" ]
                     ]
                 , input
@@ -2685,8 +3123,8 @@ viewNewMessage model =
                     ]
                     []
                 , div [ class "card-list" ]
-                    ((case typedNumber of
-                        Just number ->
+                    ((case ( typedNumber, signalMode ) of
+                        ( Just number, False ) ->
                             [ button
                                 [ class "suggest-row"
                                 , onClick (StartThreadWith (targetForAddress model.snapshot.people 0 number))
@@ -2694,12 +3132,24 @@ viewNewMessage model =
                                 [ text ("Text " ++ number) ]
                             ]
 
-                        Nothing ->
+                        _ ->
                             []
                      )
                         ++ List.map
                             (\p ->
-                                button [ class "suggest-row", onClick (StartThreadWith (PersonThread p.lookupKey)) ]
+                                button
+                                    [ class "suggest-row"
+                                    , onClick
+                                        (StartThreadWith
+                                            (case ( signalMode, p.signalThread ) of
+                                                ( True, Just key ) ->
+                                                    SignalThread key
+
+                                                _ ->
+                                                    PersonThread p.lookupKey
+                                            )
+                                        )
+                                    ]
                                     [ span [ class "person-name" ] [ text p.displayName ]
                                     , span [ class "person-sub mono" ] [ text (String.join " · " p.phones) ]
                                     ]
@@ -2712,11 +3162,25 @@ viewNewMessage model =
 viewConversationRow : Model -> Conversation -> Html Msg
 viewConversationRow model convo =
     let
+        isSignal =
+            convo.channel == "signal"
+
         person =
-            personForAddress model.snapshot.people convo.address
+            if isSignal then
+                signalPerson model convo.threadKey
+
+            else
+                personForAddress model.snapshot.people convo.address
 
         name =
-            Maybe.map .displayName person |> Maybe.withDefault convo.address
+            Maybe.map .displayName person
+                |> Maybe.withDefault
+                    (if isSignal then
+                        convo.title
+
+                     else
+                        convo.address
+                    )
 
         prefix =
             if convo.status == "failed" then
@@ -2752,7 +3216,14 @@ viewConversationRow model convo =
             , div [ class "person-info" ]
                 [ div [ class "convo-top" ]
                     [ span [ class "person-name" ] [ text name ]
-                    , span [ class "convo-time mono" ] [ text (conversationTime model.nowLocal convo.atLocal) ]
+                    , span [ class "convo-meta" ]
+                        [ if convo.channel /= "sms" && model.channelFilter == "all" then
+                            span [ class ("channel-tag channel-" ++ convo.channel) ] [ text (channelName convo.channel) ]
+
+                          else
+                            text ""
+                        , span [ class "convo-time mono" ] [ text (conversationTime model.nowLocal convo.atLocal) ]
+                        ]
                     ]
                 , div [ class "convo-bottom" ]
                     [ span [ class "convo-snippet" ] [ text (prefix ++ String.replace "\n" " " convo.snippet) ]
@@ -2871,7 +3342,115 @@ viewSettingsSheet model =
                 , viewPermRow "Text Messages (SMS)" "Read SMS conversation history & recency" perms.sms "sms"
                 , viewPermRow "Call Log" "Read call history & durations" perms.calls "calls"
                 ]
+            , viewSignalSettings model
             ]
+        ]
+
+
+signalShareText : String
+signalShareText =
+    "Scan this with Signal on your phone: Settings → Linked devices → Link a new device. It links Relay to your Signal account."
+
+
+viewSignalSettings : Model -> Html Msg
+viewSignalSettings model =
+    let
+        status =
+            model.signal
+
+        row titleText sub action =
+            div [ class "card person-row" ]
+                [ div [ class "person-info" ]
+                    [ div [ class "person-name" ] [ text titleText ]
+                    , div [ class "person-sub wrap" ] [ text sub ]
+                    ]
+                , action
+                ]
+
+        errorNote =
+            case status.error of
+                Just message ->
+                    p [ class "search-note wrap" ] [ text message ]
+
+                Nothing ->
+                    text ""
+    in
+    div [ class "section", id "signal-settings" ]
+        [ span [ class "section-label" ] [ text "Signal" ]
+        , case status.state of
+            "linked" ->
+                div [ class "section signal-card" ]
+                    [ row "Signal"
+                        ("Linked to "
+                            ++ Maybe.withDefault "your account" status.phone
+                            ++ (if status.connected && status.synced then
+                                    " · up to date"
+
+                                else if status.connected then
+                                    " · catching up…"
+
+                                else
+                                    " · offline, retrying"
+                               )
+                        )
+                        (span [ class "pill pill-ok" ] [ text "Linked" ])
+                    , errorNote
+                    , if model.confirmUnlink then
+                        div [ class "card section" ]
+                            [ p [ class "person-sub wrap" ]
+                                [ text "Unlink Relay from Signal? Relay removes itself from your linked devices and forgets its Signal messages. Your phone keeps everything." ]
+                            , div [ class "topbar-row" ]
+                                [ button [ class "link-btn", onClick (SetConfirmUnlink False) ] [ text "Keep" ]
+                                , button [ class "btn-primary", onClick SignalUnlink ] [ text "Unlink" ]
+                                ]
+                            ]
+
+                      else
+                        button [ class "link-btn", onClick (SetConfirmUnlink True) ] [ text "Unlink Signal" ]
+                    ]
+
+            "linking" ->
+                div [ class "card section signal-card" ]
+                    (case status.linkQr of
+                        Just qr ->
+                            [ p [ class "banner-warn-title" ] [ text "Scan with Signal on your phone" ]
+                            , p [ class "person-sub wrap" ]
+                                [ text "In Signal: Settings → Linked devices → Link a new device. Signal scans with the camera, so show this code on another screen: share it to your computer or a tablet and scan it there. When Signal asks about transferring history, choose not to: Relay can't import it yet, and only sees messages from now on." ]
+                            , img [ class "signal-qr", src qr, alt "Signal link code" ] []
+                            , div [ class "topbar-row" ]
+                                [ button [ class "link-btn", onClick SignalCancelLink ] [ text "Cancel" ]
+                                , div [ class "chip-row" ]
+                                    [ button [ class "btn-secondary", onClick CopySignalLink ] [ text "Copy link" ]
+                                    , button [ class "btn-primary", onClick ShareSignalCode ] [ text "Share code" ]
+                                    ]
+                                ]
+                            ]
+
+                        Nothing ->
+                            [ p [ class "person-sub" ] [ text "Asking Signal for a link code…" ]
+                            , button [ class "link-btn", onClick SignalCancelLink ] [ text "Cancel" ]
+                            ]
+                    )
+
+            "starting" ->
+                row "Signal" "Starting…" (text "")
+
+            _ ->
+                div [ class "section" ]
+                    [ row "Signal"
+                        "Read and send Signal messages here, and count them as touches. Relay links as a device of your phone, like Signal Desktop, using an unofficial client library."
+                        (button [ class "btn-primary", onClick SignalLink ]
+                            [ text
+                                (if status.state == "error" then
+                                    "Try again"
+
+                                 else
+                                    "Link"
+                                )
+                            ]
+                        )
+                    , errorNote
+                    ]
         ]
 
 

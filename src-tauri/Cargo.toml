@@ -28,10 +28,11 @@ presage = { git = "https://github.com/whisperfish/presage", rev = "529da9b" }
 # in the app's private storage would add nothing. Android encrypts that storage at rest.
 presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "529da9b", default-features = false }
 sqlx = { version = "0.9", default-features = false, features = ["sqlite"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
 futures = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
+url = "2"
 tauri-plugin-relay-phone = { path = "crates/tauri-plugin-relay-phone" }
 
 [profile.release]

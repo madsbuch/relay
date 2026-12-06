@@ -37,7 +37,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn phone_suffix(raw: &str) -> Option<String> {
+pub fn phone_suffix(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() < 5 {
         return None;
@@ -244,6 +244,8 @@ pub fn load_snapshot(
         .map(|p| (p.lookup_key.as_str(), p.display_name.as_str()))
         .collect();
 
+    let mut signal_threads = crate::signal_index::person_threads(conn)?;
+
     let people_dtos = person_rows
         .iter()
         .map(|p| {
@@ -265,6 +267,7 @@ pub fn load_snapshot(
                 last_touch_at: p.last_touch_at,
                 last_touch_channel: p.last_touch_channel.clone().unwrap_or_default(),
                 tags: tags_by_person.remove(&p.lookup_key).unwrap_or_default(),
+                signal_thread: signal_threads.remove(&p.lookup_key),
             }
         })
         .collect();

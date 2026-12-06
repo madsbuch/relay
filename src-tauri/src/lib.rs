@@ -1,12 +1,16 @@
 mod db;
 mod models;
 mod schema;
+mod signal;
+mod signal_index;
 
 use std::sync::Mutex;
 
 use diesel::sqlite::SqliteConnection;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_relay_phone::RelayPhoneExt;
+
+use crate::signal::{Signal, SignalStatus};
 
 use crate::models::{
     AppSnapshotDto, ConversationDto, CreateReminderInput, LaunchRequestDto, LogTouchpointInput,
@@ -18,9 +22,13 @@ const SMS_THREAD_PAGE: u32 = 150;
 /// How many conversations the Messages tab lists.
 const CONVERSATION_LIMIT: u32 = 400;
 
-struct AppState {
-    conn: Mutex<SqliteConnection>,
+pub(crate) struct AppState {
+    pub(crate) conn: Mutex<SqliteConnection>,
 }
+
+/// How many Signal messages a thread page holds, and a person's timeline shows.
+const SIGNAL_THREAD_PAGE: i64 = 150;
+const SIGNAL_TIMELINE_LIMIT: i64 = 300;
 
 fn lock_db<'a>(
     state: &'a State<'a, AppState>,
@@ -92,7 +100,22 @@ async fn get_person_timeline(
         .await
         .map_err(|e| e.to_string())?;
     let mut conn = lock_db(&state)?;
-    db::load_merged_timeline(&mut conn, &lookup_key, phone_events)
+    let mut events = phone_events;
+    if let Some(thread) = signal_index::person_threads(&mut conn)?.remove(&lookup_key) {
+        events.extend(
+            signal_index::timeline(&mut conn, &thread, SIGNAL_TIMELINE_LIMIT)?
+                .into_iter()
+                .map(|e| tauri_plugin_relay_phone::models::ChannelEvent {
+                    channel: e.channel,
+                    kind: e.kind,
+                    direction: e.direction,
+                    at: e.at,
+                    body: e.body,
+                    duration_seconds: 0,
+                }),
+        );
+    }
+    db::load_merged_timeline(&mut conn, &lookup_key, events)
 }
 
 /// The numbers a conversation covers: all of a person's numbers, or the one address.
@@ -151,16 +174,20 @@ async fn list_conversations(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ConversationDto>, String> {
-    let conversations = app
-        .relay_phone()
-        .conversations(CONVERSATION_LIMIT)
-        .await
-        .map_err(|e| e.to_string())?;
-    let marks = {
+    let (marks, signal) = {
         let mut conn = lock_db(&state)?;
-        db::sms_read_marks(&mut conn)?
+        (
+            db::sms_read_marks(&mut conn)?,
+            signal_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?,
+        )
     };
-    Ok(conversations
+    let conversations = match app.relay_phone().conversations(CONVERSATION_LIMIT).await {
+        Ok(list) => list,
+        // Without SMS access, still list Signal.
+        Err(_) if !signal.is_empty() => vec![],
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut all: Vec<ConversationDto> = conversations
         .into_iter()
         .map(|c| {
             // Unread on the phone, less what was read in Relay (when it isn't the
@@ -172,7 +199,10 @@ async fn list_conversations(
                 _ => c.unread,
             };
             ConversationDto {
+                channel: "sms".into(),
                 thread_id: c.thread_id,
+                thread_key: String::new(),
+                title: String::new(),
                 address: c.address,
                 at: c.at,
                 direction: c.direction,
@@ -181,7 +211,10 @@ async fn list_conversations(
                 unread,
             }
         })
-        .collect())
+        .collect();
+    all.extend(signal);
+    all.sort_by(|a, b| b.at.cmp(&a.at));
+    Ok(all)
 }
 
 #[tauri::command]
@@ -203,6 +236,70 @@ async fn mark_sms_read(
         .mark_read(phones, thread_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn load_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshotDto, String> {
+    let perms = app.relay_phone().permissions().await.map_err(|e| e.to_string())?;
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+fn signal_status(signal: State<'_, Signal>) -> SignalStatus {
+    signal.status()
+}
+
+#[tauri::command]
+fn signal_link(signal: State<'_, Signal>) -> Result<(), String> {
+    signal.link()
+}
+
+#[tauri::command]
+fn signal_cancel_link(signal: State<'_, Signal>) -> Result<(), String> {
+    signal.cancel_link()
+}
+
+#[tauri::command]
+fn signal_resume(signal: State<'_, Signal>) -> Result<(), String> {
+    signal.resume()
+}
+
+#[tauri::command]
+async fn signal_unlink(signal: State<'_, Signal>) -> Result<(), String> {
+    signal.unlink().await
+}
+
+#[tauri::command]
+async fn share_image(app: AppHandle, png_base64: String, file_name: String, text: String) -> Result<(), String> {
+    app.relay_phone()
+        .share_image(&png_base64, &file_name, &text)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_signal_thread(
+    state: State<'_, AppState>,
+    thread_key: String,
+    before: Option<i64>,
+) -> Result<SmsThreadDto, String> {
+    let mut conn = lock_db(&state)?;
+    signal_index::thread(&mut conn, &thread_key, before, SIGNAL_THREAD_PAGE)
+}
+
+#[tauri::command]
+async fn mark_signal_read(state: State<'_, AppState>, thread_key: String) -> Result<(), String> {
+    let mut conn = lock_db(&state)?;
+    signal_index::mark_thread_read(&mut conn, &thread_key)
+}
+
+#[tauri::command]
+async fn send_signal(signal: State<'_, Signal>, thread_key: String, body: String) -> Result<(), String> {
+    signal.send_message(thread_key, body).await
 }
 
 #[tauri::command]
@@ -454,10 +551,21 @@ pub fn run() {
             app.manage(AppState {
                 conn: Mutex::new(conn),
             });
+            app.manage(Signal::start(app.handle().clone(), data_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             sync_and_load,
+            load_snapshot,
+            signal_status,
+            signal_link,
+            signal_cancel_link,
+            signal_resume,
+            signal_unlink,
+            get_signal_thread,
+            mark_signal_read,
+            send_signal,
+            share_image,
             request_permission,
             get_person_timeline,
             get_sms_thread,

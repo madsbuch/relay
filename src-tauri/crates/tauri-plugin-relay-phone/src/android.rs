@@ -140,4 +140,14 @@ impl<R: Runtime> RelayPhone<R> {
             .unwrap_or_default();
         Ok(())
     }
+
+    pub async fn share_image(&self, png_base64: &str, file_name: &str, text: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call(
+                "shareImage",
+                json!({ "pngBase64": png_base64, "fileName": file_name, "text": text }),
+            )
+            .await?;
+        Ok(())
+    }
 }

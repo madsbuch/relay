@@ -296,6 +296,10 @@ impl<R: Runtime> RelayPhone<R> {
     pub async fn open_email(&self, _email: &str) -> crate::Result<()> {
         Ok(())
     }
+
+    pub async fn share_image(&self, _png_base64: &str, _file_name: &str, _text: &str) -> crate::Result<()> {
+        Ok(())
+    }
 }
 
 /// Takes the newest `limit` messages strictly older than `before` from an oldest-first list.

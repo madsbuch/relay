@@ -3,6 +3,7 @@ package dk.madsbuch.relay.phone
 import android.Manifest
 import android.app.Activity
 import android.app.role.RoleManager
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -22,7 +23,9 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import java.io.File
 import java.util.concurrent.Executors
 
 private const val ALIAS_CONTACTS = "contacts"
@@ -30,6 +33,13 @@ private const val ALIAS_SMS = "sms"
 private const val ALIAS_CALLS = "calls"
 private const val ALIAS_SEND = "send"
 private const val ALIAS_NOTIFICATIONS = "notifications"
+
+@InvokeArg
+class ShareImageArgs {
+    lateinit var pngBase64: String
+    var fileName: String = "relay.png"
+    var text: String = ""
+}
 
 @InvokeArg
 class RequestPermissionArgs {
@@ -416,6 +426,30 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject("Could not open email app: ${e.message}")
+        }
+    }
+
+    /** Share a PNG through the system share sheet (e.g. the Signal link code, to show on another screen). */
+    @Command
+    fun shareImage(invoke: Invoke) {
+        val args = invoke.parseArgs(ShareImageArgs::class.java)
+        try {
+            val bytes = android.util.Base64.decode(args.pngBase64, android.util.Base64.DEFAULT)
+            val dir = File(activity.cacheDir, "relay-share").apply { mkdirs() }
+            val file = File(dir, args.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            file.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.relay.share", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (args.text.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, args.text)
+                clipData = ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(Intent.createChooser(send, null))
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Could not share: ${e.message}")
         }
     }
 }

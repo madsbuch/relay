@@ -11,6 +11,12 @@ port module Ports exposing
     , onConversations
     , onLaunchRequest
     , onNavBack
+    , onSignalStatus
+    , signalLink
+    , signalCancelLink
+    , signalUnlink
+    , shareImage
+    , copyText
     , onSmsChanged
     , onSmsSent
     , onSmsThread
@@ -143,3 +149,26 @@ port setNavDepth : Int -> Cmd msg
 {-| The back button popped this many history entries.
 -}
 port onNavBack : (Int -> msg) -> Sub msg
+
+
+-- SIGNAL
+
+
+port signalLink : () -> Cmd msg
+
+
+port signalCancelLink : () -> Cmd msg
+
+
+port signalUnlink : () -> Cmd msg
+
+
+{-| Share an image (a data URL; SVG is converted to PNG) through the share sheet.
+-}
+port shareImage : { dataUrl : String, fileName : String, text : String } -> Cmd msg
+
+
+port copyText : String -> Cmd msg
+
+
+port onSignalStatus : (Encode.Value -> msg) -> Sub msg

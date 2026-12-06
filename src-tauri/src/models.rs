@@ -127,6 +127,8 @@ pub struct PersonSummaryDto {
     pub last_touch_at: Option<i64>,
     pub last_touch_channel: String,
     pub tags: Vec<String>,
+    /// Their 1:1 Signal chat, when their number is on Signal.
+    pub signal_thread: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,7 +175,14 @@ pub struct SmsMessageDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationDto {
+    /// "sms" or "signal".
+    pub channel: String,
+    /// Android's SMS thread id (0 for Signal).
     pub thread_id: i64,
+    /// Signal's thread key ("" for SMS).
+    pub thread_key: String,
+    /// Signal's name for the chat ("" for SMS, which the UI names from contacts).
+    pub title: String,
     pub address: String,
     pub at: i64,
     pub direction: String,

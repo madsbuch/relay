@@ -19,6 +19,41 @@ manifest: `src-tauri/crates/tauri-plugin-relay-phone/android/src/main/AndroidMan
 Not supported yet: picture and group messages (MMS) and RCS chat. While Relay is the
 default SMS app, an incoming MMS only produces a "not received" notification.
 
+When Relay isn't the default SMS app, Android won't let it mark texts read, so Relay
+keeps its own read marks (`sms_read_marks`).
+
+## Signal
+
+Relay links to Signal as a secondary device of your phone, like Signal Desktop
+(Settings → Signal → **Link**), through [presage](https://github.com/whisperfish/presage),
+an unofficial Rust client built on Signal's libsignal. It then:
+
+- lists Signal chats (1:1 and groups) in the Messages tab, under the channel menu;
+- reads and sends Signal messages in the thread view;
+- counts 1:1 messages as touches and shows them on the person's timeline, matching
+  Signal contacts to people by phone number.
+
+How it works: `src-tauri/src/signal.rs` runs the presage client on its own thread
+(its store is not `Send`), keeps a connection open while the app runs and copies each
+message into Relay's own tables (`signal_messages`, `signal_contacts`, `signal_groups`;
+`src-tauri/src/signal_index.rs`). presage keeps the protocol state and keys in
+`signal.sqlite` in the app's private storage.
+
+Limits:
+
+- **Linking needs a second screen.** Signal links devices by scanning a QR code with
+  the phone's camera, and Relay runs on that same phone: share the code (Share code)
+  to a computer or tablet and scan it there.
+- **No history.** A linked device only receives messages from the moment it's linked.
+  Signal offers to transfer recent history; presage can't import it yet, so decline.
+- **Receiving needs the app running.** Signal queues messages for the device, and
+  Relay catches up when it opens. Signal's own app still delivers notifications.
+- Text only: attachments, stickers and reactions show as labels, not content.
+- It is an unofficial client using Signal's servers. Signal tolerates such clients
+  (signal-cli, Whisperfish, Flare) but doesn't support them.
+- presage and libsignal are AGPL-3.0, which applies to Relay if it's distributed.
+- Building needs `protoc` (`apt-get install protobuf-compiler`).
+
 ## Local Development
 
 ```bash

@@ -4545,6 +4545,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-relay-phone",
  "tokio",
+ "url",
 ]
 
 [[package]]

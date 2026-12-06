@@ -91,6 +91,35 @@ diesel::table! {
 }
 
 diesel::table! {
+    signal_contacts (uuid) {
+        uuid -> Text,
+        name -> Text,
+        phone -> Nullable<Text>,
+        phone_key -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    signal_groups (thread_key) {
+        thread_key -> Text,
+        title -> Text,
+    }
+}
+
+diesel::table! {
+    signal_messages (id) {
+        id -> Integer,
+        thread_key -> Text,
+        sender_uuid -> Text,
+        direction -> Text,
+        status -> Text,
+        sent_at -> BigInt,
+        body -> Text,
+        read -> Integer,
+    }
+}
+
+diesel::table! {
     sms_read_marks (address_key) {
         address_key -> Text,
         read_at -> BigInt,
@@ -132,6 +161,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     people,
     person_tags,
     reminders,
+    signal_contacts,
+    signal_groups,
+    signal_messages,
     sms_read_marks,
     tags,
     touchpoints,

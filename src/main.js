@@ -111,14 +111,11 @@ function errorText(err) {
 }
 
 app.ports.loadSmsThread.subscribe(
-  async ({ requestKey, lookupKey, threadId, address, before }) => {
+  async ({ requestKey, lookupKey, threadId, address, signalThread, before }) => {
     try {
-      const thread = await invoke("get_sms_thread", {
-        lookupKey,
-        threadId,
-        address,
-        before,
-      });
+      const thread = signalThread
+        ? await invoke("get_signal_thread", { threadKey: signalThread, before })
+        : await invoke("get_sms_thread", { lookupKey, threadId, address, before });
       for (const m of thread.messages) m.at_local = localMs(m.at);
       thread.now_local = localMs(Date.now());
       thread.request_key = requestKey;
@@ -142,13 +139,21 @@ app.ports.loadConversations.subscribe(async () => {
   }
 });
 
-app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address }) => {
-  callVoid("mark_sms_read", { lookupKey, threadId, address });
+app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, signalThread }) => {
+  if (signalThread) {
+    callVoid("mark_signal_read", { threadKey: signalThread });
+  } else {
+    callVoid("mark_sms_read", { lookupKey, threadId, address });
+  }
 });
 
-app.ports.sendSms.subscribe(async ({ requestKey, to, body }) => {
+app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body }) => {
   try {
-    await invoke("send_sms", { to, body });
+    if (signalThread) {
+      await invoke("send_signal", { threadKey: signalThread, body });
+    } else {
+      await invoke("send_sms", { to, body });
+    }
     app.ports.onSmsSent.send({ request_key: requestKey, ok: true });
   } catch (err) {
     app.ports.onSmsSent.send({
@@ -170,6 +175,73 @@ app.ports.openDefaultAppsSettings.subscribe(() => {
 // Native side: texts arrived, were sent or failed.
 window.addEventListener("relay:sms-changed", () => {
   app.ports.onSmsChanged.send(null);
+});
+
+// Signal: its status, and (when its messages change) the lists and touches.
+async function refreshSignalStatus() {
+  try {
+    app.ports.onSignalStatus.send(await invoke("signal_status"));
+  } catch {
+    // Not available.
+  }
+}
+
+let signalRefresh = null;
+window.addEventListener("relay:signal-changed", () => {
+  // Signal reports in bursts (a backlog arriving): refresh once per burst.
+  if (signalRefresh) return;
+  signalRefresh = window.setTimeout(async () => {
+    signalRefresh = null;
+    await refreshSignalStatus();
+    app.ports.onSmsChanged.send(null);
+    callSnapshot("load_snapshot");
+  }, 400);
+});
+refreshSignalStatus();
+
+app.ports.signalLink.subscribe(() => callVoid("signal_link"));
+app.ports.signalCancelLink.subscribe(() => callVoid("signal_cancel_link"));
+app.ports.signalUnlink.subscribe(async () => {
+  await callVoid("signal_unlink");
+  refreshSignalStatus();
+});
+
+// SVG data URLs (the link code) become PNGs, which every share target opens.
+function toPngBase64(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const size = 1024;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, size, size);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, 0, 0, size, size);
+      resolve(canvas.toDataURL("image/png").split(",")[1]);
+    };
+    img.onerror = () => reject(new Error("Could not render the image"));
+    img.src = dataUrl;
+  });
+}
+
+app.ports.shareImage.subscribe(async ({ dataUrl, fileName, text }) => {
+  try {
+    const pngBase64 = await toPngBase64(dataUrl);
+    await invoke("share_image", { pngBase64, fileName, text });
+  } catch (err) {
+    app.ports.onError.send(errorText(err));
+  }
+});
+
+app.ports.copyText.subscribe(async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    app.ports.onError.send("Could not copy: " + errorText(err));
+  }
 });
 
 // Native side: a notification or another app asked to open a conversation.
@@ -299,6 +371,7 @@ window.addEventListener("popstate", (event) => {
 // Re-sync contacts & channels whenever the app returns to foreground.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
+    invoke("signal_resume").catch(() => {});
     callSnapshot("sync_and_load");
   }
 });
