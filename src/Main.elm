@@ -286,8 +286,10 @@ type alias Model =
     , noteDirty : Bool
     , newTag : String
     , showLogForm : Bool
-    , logKind : String
     , logBody : String
+      -- When it happened: `YYYY-MM-DD` and `HH:MM` drafts, "" for now.
+    , logDate : String
+    , logTime : String
     , reminderTitle : String
     , reminderDue : String
     , presetDraft : String
@@ -347,8 +349,9 @@ init flags =
       , noteDirty = False
       , newTag = ""
       , showLogForm = False
-      , logKind = "meeting"
       , logBody = ""
+      , logDate = ""
+      , logTime = ""
       , reminderTitle = ""
       , reminderDue = ""
       , presetDraft = ""
@@ -541,7 +544,8 @@ type Msg
     | RemoveTag String String
     | AddExistingTag String String
     | ToggleLogForm
-    | SetLogKind String
+    | SetLogDate String
+    | SetLogTime String
     | SetLogBody String
     | SubmitLog String
     | SetReminderTitle String
@@ -842,10 +846,13 @@ update msg model =
             )
 
         ToggleLogForm ->
-            ( { model | showLogForm = not model.showLogForm }, Cmd.none )
+            ( { model | showLogForm = not model.showLogForm, logDate = "", logTime = "" }, Cmd.none )
 
-        SetLogKind k ->
-            ( { model | logKind = k }, Cmd.none )
+        SetLogDate d ->
+            ( { model | logDate = d }, Cmd.none )
+
+        SetLogTime t ->
+            ( { model | logTime = t }, Cmd.none )
 
         SetLogBody b ->
             ( { model | logBody = b }, Cmd.none )
@@ -859,12 +866,20 @@ update msg model =
                 ( model, Cmd.none )
 
             else
-                ( { model | showLogForm = False, logBody = "" }
+                ( { model | showLogForm = False, logBody = "", logDate = "", logTime = "" }
                 , Ports.logTouchpoint
                     (Encode.object
                         [ ( "lookup_key", Encode.string key )
-                        , ( "kind", Encode.string model.logKind )
+                        , ( "kind", Encode.string "logged" )
                         , ( "body", Encode.string cleaned )
+                        , ( "at_local"
+                          , if String.isEmpty model.logDate && String.isEmpty model.logTime then
+                                -- Untouched: now, to the second.
+                                Encode.null
+
+                            else
+                                Encode.string (logDateDraft model ++ "T" ++ logTimeDraft model)
+                          )
                         ]
                     )
                 )
@@ -1386,6 +1401,8 @@ showPerson key model =
         , noteDirty = False
         , showLogForm = False
         , logBody = ""
+        , logDate = ""
+        , logTime = ""
         , newTag = ""
         , reminderTitle = ""
         , reminderDue = ""
@@ -1847,7 +1864,7 @@ viewPersonPage model person =
                                     [ text
                                         ("Last in touch "
                                             ++ formatDaysAgo d
-                                            ++ (if String.isEmpty person.lastTouchChannel then
+                                            ++ (if String.isEmpty (touchChannelLabel person.lastTouchChannel) then
                                                     ""
 
                                                 else
@@ -1904,12 +1921,6 @@ viewPersonPage model person =
                 Html.form [ class "card section", onSubmit (SubmitLog person.lookupKey) ]
                     [ div [ class "section-header" ]
                         [ span [ class "section-label" ] [ text "Log Touchpoint" ] ]
-                    , select [ class "select", value model.logKind, onInput SetLogKind ]
-                        [ option [ value "meeting" ] [ text "Meeting / Coffee" ]
-                        , option [ value "call" ] [ text "Phone / Video Call" ]
-                        , option [ value "email" ] [ text "Email" ]
-                        , option [ value "note" ] [ text "Other Check-in" ]
-                        ]
                     , textarea
                         [ class "textarea"
                         , placeholder "What did you talk about?"
@@ -1917,6 +1928,27 @@ viewPersonPage model person =
                         , onInput SetLogBody
                         ]
                         []
+                    , div [ class "inline-form log-when" ]
+                        [ input
+                            [ type_ "date"
+                            , class "input"
+                            , value (logDateDraft model)
+                            , Html.Attributes.max (todayIso model)
+                            , required True
+                            , onInput SetLogDate
+                            , attribute "aria-label" "Date"
+                            ]
+                            []
+                        , input
+                            [ type_ "time"
+                            , class "input"
+                            , value (logTimeDraft model)
+                            , required True
+                            , onInput SetLogTime
+                            , attribute "aria-label" "Time"
+                            ]
+                            []
+                        ]
                     , div [ class "topbar-row" ]
                         [ button [ type_ "button", class "btn-secondary", onClick ToggleLogForm ] [ text "Cancel" ]
                         , button [ type_ "submit", class "btn-primary" ] [ text "Save Check-in" ]
@@ -3444,6 +3476,26 @@ reminderDueDraft model =
         String.trim model.reminderDue
 
 
+{-| The logged touch's date and time as the form shows them: now, until changed.
+-}
+logDateDraft : Model -> String
+logDateDraft model =
+    if String.isEmpty model.logDate then
+        todayIso model
+
+    else
+        model.logDate
+
+
+logTimeDraft : Model -> String
+logTimeDraft model =
+    if String.isEmpty model.logTime then
+        clockTime model.nowLocal
+
+    else
+        model.logTime
+
+
 todayIso : Model -> String
 todayIso model =
     isoDate (localDay model.nowLocal)
@@ -4251,6 +4303,13 @@ touchChannelLabel channel =
 
         "messenger" ->
             "Messenger"
+
+        -- Logged by hand: the note says how.
+        "logged" ->
+            ""
+
+        "note" ->
+            ""
 
         other ->
             other

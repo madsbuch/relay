@@ -489,11 +489,12 @@ pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -
         return Err("Touchpoint note cannot be empty.".into());
     }
     let kind = if input.kind.trim().is_empty() {
-        "meeting"
+        "logged"
     } else {
         input.kind.trim()
     };
-    let at = now_ms();
+    let now = now_ms();
+    let at = input.at.map_or(now, |at| at.min(now));
 
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
         diesel::insert_into(touchpoints::table)
@@ -505,12 +506,17 @@ pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -
             })
             .execute(tx)?;
 
-        diesel::update(people::table.find(&input.lookup_key))
-            .set((
-                people::last_touch_at.eq(Some(at)),
-                people::last_touch_channel.eq(Some(kind)),
-            ))
-            .execute(tx)?;
+        // Logged after the fact: it's the latest touch only if nothing came since.
+        diesel::update(
+            people::table
+                .find(&input.lookup_key)
+                .filter(people::last_touch_at.is_null().or(people::last_touch_at.lt(at))),
+        )
+        .set((
+            people::last_touch_at.eq(Some(at)),
+            people::last_touch_channel.eq(Some(kind)),
+        ))
+        .execute(tx)?;
         Ok(())
     })
     .map_err(err)?;
@@ -689,15 +695,32 @@ mod tests {
             &mut conn,
             &LogTouchpointInput {
                 lookup_key: "k1".into(),
-                kind: "meeting".into(),
+                kind: "logged".into(),
                 body: "Caught up at Prolog".into(),
+                at: None,
             },
         )
         .expect("log touchpoint");
 
         let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
         assert!(snap.people[0].last_touch_at.unwrap() >= now);
-        assert_eq!(snap.people[0].last_touch_channel, "meeting");
+        assert_eq!(snap.people[0].last_touch_channel, "logged");
+
+        // Logged after the fact: recorded, but the newer touch stays the latest.
+        log_touchpoint(
+            &mut conn,
+            &LogTouchpointInput {
+                lookup_key: "k1".into(),
+                kind: "logged".into(),
+                body: "Lunch last week".into(),
+                at: Some(now - 7 * DAY_MS),
+            },
+        )
+        .expect("log earlier touchpoint");
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
+        assert!(snap.people[0].last_touch_at.unwrap() >= now);
+        let timeline = load_merged_timeline(&mut conn, "k1", vec![]).expect("timeline");
+        assert!(timeline.iter().any(|e| e.body == "Lunch last week" && e.at == now - 7 * DAY_MS));
 
         assert_eq!(snap.cadence_presets, vec![7, 14, 30, 90]);
         add_cadence_preset(&mut conn, 21).expect("add preset");
@@ -710,7 +733,9 @@ mod tests {
         assert_eq!(snap.people[0].checkin_days, Some(7));
 
         let timeline = load_merged_timeline(&mut conn, "k1", vec![]).expect("timeline");
-        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline.len(), 2);
+        // Newest first: the backdated lunch comes after.
         assert_eq!(timeline[0].body, "Caught up at Prolog");
+        assert_eq!(timeline[1].body, "Lunch last week");
     }
 }

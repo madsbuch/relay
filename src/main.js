@@ -439,8 +439,10 @@ app.ports.removeTag.subscribe(({ lookupKey, tag }) => {
   callSnapshot("remove_tag", { lookupKey, tag });
 });
 
-app.ports.logTouchpoint.subscribe((input) => {
-  callSnapshot("log_touchpoint", { input });
+app.ports.logTouchpoint.subscribe(({ at_local, ...input }) => {
+  // The form's date and time are local wall-clock time.
+  const at = at_local ? new Date(at_local).getTime() : NaN;
+  callSnapshot("log_touchpoint", { input: { ...input, at: Number.isFinite(at) ? at : null } });
 });
 
 app.ports.createReminder.subscribe((input) => {

@@ -218,6 +218,9 @@ pub struct LogTouchpointInput {
     pub lookup_key: String,
     pub kind: String,
     pub body: String,
+    /// When it happened (ms since the epoch); now when absent. Never later than now.
+    #[serde(default)]
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
