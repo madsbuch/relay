@@ -33,6 +33,7 @@ private const val ALIAS_SMS = "sms"
 private const val ALIAS_CALLS = "calls"
 private const val ALIAS_SEND = "send"
 private const val ALIAS_NOTIFICATIONS = "notifications"
+private const val ALIAS_PHONE_STATE = "phoneState"
 
 @InvokeArg
 class ShareImageArgs {
@@ -110,6 +111,7 @@ class OpenEmailArgs {
         Permission(strings = [Manifest.permission.READ_CALL_LOG], alias = ALIAS_CALLS),
         Permission(strings = [Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS], alias = ALIAS_SEND),
         Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = ALIAS_NOTIFICATIONS),
+        Permission(strings = [Manifest.permission.READ_PHONE_STATE], alias = ALIAS_PHONE_STATE),
     ],
 )
 class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
@@ -299,6 +301,25 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("Relay isn't allowed to send texts yet")
             return
         }
+        // A dual-SIM phone set to "ask every time": Relay picks the SIM, and needs to see them.
+        if (SmsSender.needsSimChoice() && !SmsSender.canListSims(activity) && !askedForPhoneState) {
+            askedForPhoneState = true
+            requestPermissionForAlias(ALIAS_PHONE_STATE, invoke, "onSendPermission")
+            return
+        }
+        sendNow(invoke, to, body)
+    }
+
+    private var askedForPhoneState = false
+
+    /** Sends whether or not the SIMs may be listed: without, a reply uses its conversation's SIM. */
+    @PermissionCallback
+    private fun onSendPermission(invoke: Invoke) {
+        val args = invoke.parseArgs(SendSmsArgs::class.java)
+        sendNow(invoke, args.to.trim(), args.body.trim())
+    }
+
+    private fun sendNow(invoke: Invoke, to: String, body: String) {
         background.execute {
             try {
                 val confirmed = SmsSender.send(activity, to, body)

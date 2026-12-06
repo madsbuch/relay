@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Telephony.Sms
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import java.util.concurrent.ConcurrentHashMap
@@ -46,7 +47,7 @@ internal object SmsSender {
      * Returns false if Android hasn't reported back in time: the text may still go out.
      */
     fun send(context: Context, to: String, body: String): Boolean {
-        val subscriptionId = smsSubscription(context)
+        val subscriptionId = smsSubscription(context, to)
         val manager = smsManager(context, subscriptionId)
         val parts = manager.divideMessage(body)
         if (parts.isEmpty()) throw SendFailed("The text is empty")
@@ -106,25 +107,62 @@ internal object SmsSender {
         outcome.done.countDown()
     }
 
+    /** A dual-SIM phone with no SIM chosen for texts, where Relay must choose one. */
+    fun needsSimChoice(): Boolean =
+        SubscriptionManager.getDefaultSmsSubscriptionId() == SubscriptionManager.INVALID_SUBSCRIPTION_ID
+
+    fun canListSims(context: Context): Boolean =
+        context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+
     /**
-     * The SIM to send from: the one chosen for texts, else the default one, else (on a
-     * dual-SIM phone set to "ask every time") the first active SIM. Left to Android, such a
-     * phone can drop a text from an app that isn't in the foreground.
+     * The SIM to send from. Android leaves this to the default SMS app when no SIM is chosen
+     * for texts ("ask every time" on a dual-SIM phone), and drops the text otherwise. So:
+     * the SIM chosen for texts; else the SIM of the latest text with this number, so a reply
+     * leaves from the SIM the conversation is on; else the first active SIM; else the default.
      */
-    private fun smsSubscription(context: Context): Int {
-        var id = SubscriptionManager.getDefaultSmsSubscriptionId()
-        if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID) id = SubscriptionManager.getDefaultSubscriptionId()
-        if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID &&
-            context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-        ) {
-            try {
-                val subs = context.getSystemService(SubscriptionManager::class.java)
-                    ?.activeSubscriptionInfoList
-                subs?.firstOrNull()?.let { id = it.subscriptionId }
-            } catch (_: SecurityException) {
-            }
+    private fun smsSubscription(context: Context, to: String): Int {
+        val chosen = SubscriptionManager.getDefaultSmsSubscriptionId()
+        if (chosen != SubscriptionManager.INVALID_SUBSCRIPTION_ID) return chosen
+
+        val active = activeSims(context)
+        lastSubscription(context, to)
+            ?.takeIf { active == null || it in active }
+            ?.let { return it }
+        active?.firstOrNull()?.let { return it }
+        return SubscriptionManager.getDefaultSubscriptionId()
+    }
+
+    /** Active SIMs in slot order, or null without permission to list them. */
+    private fun activeSims(context: Context): List<Int>? {
+        if (!canListSims(context)) return null
+        return try {
+            context.getSystemService(SubscriptionManager::class.java)
+                ?.activeSubscriptionInfoList
+                ?.sortedBy { it.simSlotIndex }
+                ?.map { it.subscriptionId }
+        } catch (_: SecurityException) {
+            null
         }
-        return id
+    }
+
+    private fun lastSubscription(context: Context, to: String): Int? {
+        val (numberWhere, numberArgs) = Channels.numberSelection(Sms.ADDRESS, listOf(to)) ?: return null
+        return try {
+            context.contentResolver.query(
+                Sms.CONTENT_URI,
+                arrayOf(Sms.ADDRESS, Sms.SUBSCRIPTION_ID),
+                "($numberWhere) AND ${Sms.SUBSCRIPTION_ID} >= 0",
+                numberArgs,
+                "${Sms.DATE} DESC",
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (Channels.sameNumber(cursor.getString(0), listOf(to))) return@use cursor.getInt(1)
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun smsManager(context: Context, subscriptionId: Int): SmsManager {

@@ -19,6 +19,10 @@ manifest: `src-tauri/crates/tauri-plugin-relay-phone/android/src/main/AndroidMan
 Not supported yet: picture and group messages (MMS) and RCS chat. While Relay is the
 default SMS app, an incoming MMS only produces a "not received" notification.
 
+On a dual-SIM phone with no SIM chosen for texts ("ask every time"), Relay picks the
+SIM itself: a reply leaves from the SIM of the conversation's latest text, a new
+conversation from the first SIM (Relay asks to read the phone state to list them).
+
 When Relay isn't the default SMS app, Android won't let it mark texts read, so Relay
 keeps its own read marks (`sms_read_marks`).
 

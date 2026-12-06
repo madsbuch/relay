@@ -16,7 +16,7 @@ internal object Channels {
 
     private fun digits(number: String): String = number.filter { it.isDigit() }
 
-    private fun numberSelection(column: String, phones: List<String>): Pair<String, Array<String>>? {
+    fun numberSelection(column: String, phones: List<String>): Pair<String, Array<String>>? {
         val suffixes = phones
             .map { digits(it) }
             .filter { it.length >= 5 }
@@ -26,7 +26,7 @@ internal object Channels {
         return suffixes.joinToString(" OR ") { "$column LIKE ?" } to suffixes.toTypedArray()
     }
 
-    private fun sameNumber(number: String?, phones: List<String>): Boolean =
+    fun sameNumber(number: String?, phones: List<String>): Boolean =
         number != null && phones.any { PhoneNumberUtils.compare(it, number) }
 
     fun personHistory(
