@@ -244,6 +244,58 @@ app.ports.setTheme.subscribe((pref) => {
   applyTheme(pref, true);
 });
 
+// Navigation stack. Android's back button goes back in the WebView's history and
+// only closes the app once there is none left, so each layer Elm has open (tab,
+// page, sheet) is one history entry. Elm reports its depth after every change;
+// a back press pops an entry and tells Elm how many layers to close.
+const navDepthOf = (state) =>
+  state && typeof state.relayDepth === "number" ? state.relayDepth : 0;
+let navDepth = navDepthOf(history.state); // entries above the app's base entry
+let navTarget = 0; // the depth Elm wants
+let navTraversing = false; // a history.go() we started has not landed yet
+if (navDepth !== 0) {
+  // A reload left entries behind: Elm starts at the root again.
+  navTraversing = true;
+  history.go(-navDepth);
+} else {
+  history.replaceState({ relayDepth: 0 }, "");
+}
+
+function syncNav() {
+  if (navTraversing) return;
+  if (navTarget > navDepth) {
+    while (navDepth < navTarget) {
+      navDepth += 1;
+      history.pushState({ relayDepth: navDepth }, "");
+    }
+  } else if (navTarget < navDepth) {
+    navTraversing = true;
+    history.go(navTarget - navDepth);
+  }
+}
+
+app.ports.setNavDepth.subscribe((depth) => {
+  navTarget = depth;
+  syncNav();
+});
+
+window.addEventListener("popstate", (event) => {
+  const depth = navDepthOf(event.state);
+  if (navTraversing) {
+    navTraversing = false;
+    navDepth = depth;
+    syncNav();
+    return;
+  }
+  navDepth = depth;
+  if (depth < navTarget) {
+    // Elm answers with the new depth, which then matches.
+    app.ports.onNavBack.send(navTarget - depth);
+  } else {
+    syncNav();
+  }
+});
+
 // Re-sync contacts & channels whenever the app returns to foreground.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {

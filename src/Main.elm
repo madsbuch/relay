@@ -16,7 +16,7 @@ main : Program Flags Model Msg
 main =
     Browser.element
         { init = init
-        , update = update
+        , update = updateWithNav
         , subscriptions = subscriptions
         , view = view
         }
@@ -127,6 +127,14 @@ type ThreadTarget
     | ConversationThread Int String
 
 
+{-| A full-screen page above the tabs. The one showing is derived from the model
+(`currentScreen`); the ones it was opened from wait in `backStack`, nearest first.
+-}
+type Screen
+    = PersonScreen String
+    | ThreadScreen ThreadTarget
+
+
 {-| The in-app SMS conversation. Messages are kept oldest first.
 -}
 type alias SmsThread =
@@ -165,6 +173,7 @@ type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
     , smsThread : Maybe SmsThread
+    , backStack : List Screen
     , conversations : List Conversation
     , conversationsLoaded : Bool
     , newMessageTo : Maybe String
@@ -213,6 +222,7 @@ init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
       , smsThread = Nothing
+      , backStack = []
       , conversations = []
       , conversationsLoaded = False
       , newMessageTo = Nothing
@@ -369,6 +379,7 @@ type Msg
     | SetSearch String
     | OpenPerson String
     | ClosePerson
+    | NavigateBack Int
     | ToggleSettings
     | SetTheme String
     | SyncNow
@@ -423,7 +434,7 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, newMessageTo = Nothing }
+            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -438,29 +449,23 @@ update msg model =
             ( { model | search = q }, Cmd.none )
 
         OpenPerson key ->
-            let
-                note =
-                    findPerson key model.snapshot.people
-                        |> Maybe.map .personalNote
-                        |> Maybe.withDefault ""
-            in
-            ( { model
-                | selectedPersonKey = Just key
-                , timeline = []
-                , timelineLoading = True
-                , noteDraft = note
-                , noteDirty = False
-                , showLogForm = False
-                , logBody = ""
-                , newTag = ""
-                , reminderTitle = ""
-                , reminderDue = ""
-              }
-            , Ports.loadTimeline key
-            )
+            case ( model.smsThread, model.backStack ) of
+                ( Just _, (PersonScreen below) :: _ ) ->
+                    if below == key then
+                        -- The person this thread was opened from: just go back to them.
+                        goBack model
+
+                    else
+                        showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
+
+                _ ->
+                    showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
 
         ClosePerson ->
-            ( { model | selectedPersonKey = Nothing, smsThread = Nothing, timeline = [], timelineLoading = False }, Cmd.none )
+            goBack model
+
+        NavigateBack steps ->
+            goBackTimes steps model
 
         ToggleSettings ->
             ( { model | showSettings = not model.showSettings }, Cmd.none )
@@ -730,13 +735,7 @@ update msg model =
             openThread target "" { model | newMessageTo = Nothing }
 
         CloseSmsThread ->
-            ( { model | smsThread = Nothing }
-            , if model.tab == MessagesTab then
-                Ports.loadConversations ()
-
-              else
-                Cmd.none
-            )
+            goBack model
 
         LoadOlderSms ->
             case model.smsThread of
@@ -905,6 +904,163 @@ update msg model =
 
 
 
+-- NAVIGATION
+--
+-- Android's back button walks the WebView's history (Tauri's AppPlugin calls
+-- `webView.goBack()` while it can, and only closes the app when it cannot). So
+-- every layer the user has opened is mirrored as one history entry: after each
+-- update the model's depth goes to JS, which pushes or pops entries to match,
+-- and a back press arrives as `NavigateBack` to peel off the top layer.
+
+
+updateWithNav : Msg -> Model -> ( Model, Cmd Msg )
+updateWithNav msg model =
+    let
+        ( next, cmd ) =
+            update msg model
+
+        depth =
+            navDepth next
+    in
+    if depth /= navDepth model then
+        ( next, Cmd.batch [ cmd, Ports.setNavDepth depth ] )
+
+    else
+        ( next, cmd )
+
+
+{-| How many back presses it takes to reach the Monitor tab with nothing open.
+-}
+navDepth : Model -> Int
+navDepth model =
+    let
+        count on =
+            if on then
+                1
+
+            else
+                0
+
+        screens =
+            case currentScreen model of
+                Just _ ->
+                    1 + List.length model.backStack
+
+                Nothing ->
+                    0
+    in
+    count (model.tab /= MonitorTab)
+        + count (model.newMessageTo /= Nothing)
+        + screens
+        + count model.showSettings
+
+
+currentScreen : Model -> Maybe Screen
+currentScreen model =
+    case model.smsThread of
+        Just thread ->
+            Just (ThreadScreen thread.target)
+
+        Nothing ->
+            Maybe.map PersonScreen model.selectedPersonKey
+
+
+stackWithCurrent : Model -> List Screen
+stackWithCurrent model =
+    case currentScreen model of
+        Just screen ->
+            screen :: model.backStack
+
+        Nothing ->
+            model.backStack
+
+
+goBackTimes : Int -> Model -> ( Model, Cmd Msg )
+goBackTimes steps model =
+    if steps <= 0 then
+        ( model, Cmd.none )
+
+    else
+        let
+            ( next, cmd ) =
+                goBack model
+
+            ( final, rest ) =
+                goBackTimes (steps - 1) next
+        in
+        ( final, Cmd.batch [ cmd, rest ] )
+
+
+{-| Close the top-most layer: the settings sheet, then the open page (returning to
+the page it was opened from), then the new-message form, then the tab.
+-}
+goBack : Model -> ( Model, Cmd Msg )
+goBack model =
+    if model.showSettings then
+        ( { model | showSettings = False }, Cmd.none )
+
+    else if currentScreen model /= Nothing then
+        case model.backStack of
+            (PersonScreen key) :: rest ->
+                if model.selectedPersonKey == Just key then
+                    -- The person page is still loaded underneath the thread.
+                    ( { model | smsThread = Nothing, backStack = rest }, Cmd.none )
+
+                else
+                    showPerson key { model | smsThread = Nothing, backStack = rest }
+
+            (ThreadScreen target) :: rest ->
+                showThread target "" { model | backStack = rest }
+
+            [] ->
+                ( { model
+                    | selectedPersonKey = Nothing
+                    , smsThread = Nothing
+                    , timeline = []
+                    , timelineLoading = False
+                  }
+                , if model.tab == MessagesTab then
+                    Ports.loadConversations ()
+
+                  else
+                    Cmd.none
+                )
+
+    else if model.newMessageTo /= Nothing then
+        ( { model | newMessageTo = Nothing }, Cmd.none )
+
+    else if model.tab /= MonitorTab then
+        update (SelectTab MonitorTab) model
+
+    else
+        ( model, Cmd.none )
+
+
+showPerson : String -> Model -> ( Model, Cmd Msg )
+showPerson key model =
+    let
+        note =
+            findPerson key model.snapshot.people
+                |> Maybe.map .personalNote
+                |> Maybe.withDefault ""
+    in
+    ( { model
+        | selectedPersonKey = Just key
+        , timeline = []
+        , timelineLoading = True
+        , noteDraft = note
+        , noteDirty = False
+        , showLogForm = False
+        , logBody = ""
+        , newTag = ""
+        , reminderTitle = ""
+        , reminderDue = ""
+      }
+    , Ports.loadTimeline key
+    )
+
+
+
 -- SUBSCRIPTIONS
 
 
@@ -919,6 +1075,7 @@ subscriptions _ =
         , Ports.onLaunchRequest ReceivedLaunch
         , Ports.onSmsSent ReceivedSmsSent
         , Ports.onError ReceivedError
+        , Ports.onNavBack NavigateBack
         ]
 
 
@@ -1640,6 +1797,11 @@ requestSmsThread target before =
 
 openThread : ThreadTarget -> String -> Model -> ( Model, Cmd Msg )
 openThread target draft model =
+    showThread target draft { model | backStack = stackWithCurrent model }
+
+
+showThread : ThreadTarget -> String -> Model -> ( Model, Cmd Msg )
+showThread target draft model =
     ( { model
         | smsThread =
             Just
@@ -1662,7 +1824,14 @@ openLaunch : String -> String -> Model -> ( Model, Cmd Msg )
 openLaunch address body model =
     openThread (targetForAddress model.snapshot.people 0 address)
         body
-        { model | tab = MessagesTab, selectedPersonKey = Nothing, newMessageTo = Nothing }
+        { model
+            | tab = MessagesTab
+            , selectedPersonKey = Nothing
+            , smsThread = Nothing
+            , backStack = []
+            , newMessageTo = Nothing
+            , showSettings = False
+        }
         |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.loadConversations () ])
 
 

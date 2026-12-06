@@ -10,6 +10,7 @@ port module Ports exposing
     , onError
     , onConversations
     , onLaunchRequest
+    , onNavBack
     , onSmsChanged
     , onSmsSent
     , onSmsThread
@@ -27,6 +28,7 @@ port module Ports exposing
     , saveNote
     , sendSms
     , setCheckin
+    , setNavDepth
     , setTheme
     , syncAndLoad
     , toggleReminder
@@ -130,3 +132,14 @@ port onSmsSent : (Encode.Value -> msg) -> Sub msg
 
 
 port onError : (String -> msg) -> Sub msg
+
+
+{-| Mirror how many layers are open as browser history entries, so the Android
+back button pops them instead of closing the app.
+-}
+port setNavDepth : Int -> Cmd msg
+
+
+{-| The back button popped this many history entries.
+-}
+port onNavBack : (Int -> msg) -> Sub msg
