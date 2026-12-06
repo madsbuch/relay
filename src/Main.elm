@@ -45,7 +45,6 @@ type Tab
 type PeopleFilter
     = FilterAll
     | FilterCheckins
-    | FilterStarred
     | FilterTag String
 
 
@@ -69,7 +68,6 @@ type alias Person =
     , emails : List String
     , deviceNote : String
     , personalNote : String
-    , starred : Bool
     , checkinDays : Maybe Int
     , lastTouchAt : Maybe Int
     , lastTouchChannel : String
@@ -350,7 +348,6 @@ personDecoder =
         |> andMap (Decode.field "emails" (Decode.list Decode.string))
         |> andMap (Decode.field "device_note" Decode.string)
         |> andMap (Decode.field "personal_note" Decode.string)
-        |> andMap (Decode.field "starred" Decode.bool)
         |> andMap (Decode.field "checkin_days" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_at" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_channel" Decode.string)
@@ -476,7 +473,6 @@ type Msg
     | ReceivedTimeline Encode.Value
     | ReceivedError String
     | DismissError
-    | ToggleStar String
     | SetCheckin String (Maybe Int)
     | SetPresetDraft String
     | SubmitPreset
@@ -670,9 +666,6 @@ update msg model =
 
         DismissError ->
             ( { model | error = Nothing }, Cmd.none )
-
-        ToggleStar key ->
-            ( model, Ports.toggleStar key )
 
         SetCheckin key maybeDays ->
             let
@@ -1506,9 +1499,6 @@ viewPeople model =
                 FilterCheckins ->
                     "Check-ins"
 
-                FilterStarred ->
-                    "Starred"
-
                 FilterTag t ->
                     t
     in
@@ -1516,7 +1506,6 @@ viewPeople model =
         [ div [ class "chip-row" ]
             (filterChip "All" (model.peopleFilter == FilterAll) (SetPeopleFilter FilterAll)
                 :: chip "Check-ins" FilterCheckins
-                :: chip "Starred" FilterStarred
                 :: List.map (\t -> chip t (FilterTag t)) model.snapshot.tags
             )
         , if String.isEmpty query then
@@ -1567,15 +1556,7 @@ viewPersonRow model person =
         [ div [ class "person-row" ]
             [ div [ class "person-main" ]
                 [ div [ class "person-info" ]
-                    [ div [ class "person-name" ]
-                        [ text
-                            (if person.starred then
-                                "★ " ++ person.displayName
-
-                             else
-                                person.displayName
-                            )
-                        ]
+                    [ div [ class "person-name" ] [ text person.displayName ]
                     , if String.isEmpty subtitle then
                         text ""
 
@@ -1646,25 +1627,6 @@ viewPersonPage model person =
                 [ button [ class "btn-secondary", onClick ClosePerson ] [ text "← Back" ]
                 , div [ class "topbar-actions" ]
                     [ button
-                        [ class
-                            (if person.starred then
-                                "icon-btn starred"
-
-                             else
-                                "icon-btn"
-                            )
-                        , onClick (ToggleStar person.lookupKey)
-                        , title "Star person"
-                        ]
-                        [ text
-                            (if person.starred then
-                                "★"
-
-                             else
-                                "☆"
-                            )
-                        ]
-                    , button
                         [ class "btn-secondary"
                         , onClick (OpenNativeContact person.lookupKey)
                         ]
@@ -3879,9 +3841,6 @@ matchesPeopleFilter filter p =
 
         FilterCheckins ->
             p.checkinDays /= Nothing
-
-        FilterStarred ->
-            p.starred
 
         FilterTag t ->
             List.member t p.tags

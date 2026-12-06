@@ -229,9 +229,10 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun personHistory(invoke: Invoke) {
         val args = invoke.parseArgs(PersonHistoryArgs::class.java)
-        val includeSms = hasPerm(ALIAS_SMS)
+        // Calls only: texts are read in the conversation, not repeated in the history.
+        val includeSms = false
         val includeCalls = hasPerm(ALIAS_CALLS)
-        if ((!includeSms && !includeCalls) || args.phones.isEmpty()) {
+        if (!includeCalls || args.phones.isEmpty()) {
             invoke.resolve(JSObject().put("events", JSArray()))
             return
         }

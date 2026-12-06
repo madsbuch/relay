@@ -124,7 +124,14 @@ impl<R: Runtime> RelayPhone<R> {
         ])
     }
 
+    /// Calls only, like Android: texts are read in the conversation, not the history.
     pub async fn person_history(&self, phones: Vec<String>) -> crate::Result<Vec<ChannelEvent>> {
+        let mut events = self.simulated_history(phones)?;
+        events.retain(|e| e.channel != "sms");
+        Ok(events)
+    }
+
+    fn simulated_history(&self, phones: Vec<String>) -> crate::Result<Vec<ChannelEvent>> {
         let now = now_ms();
         let joined = phones.join(" ");
         if joined.contains("88 12") {

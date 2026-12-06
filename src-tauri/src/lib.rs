@@ -28,7 +28,6 @@ pub(crate) struct AppState {
 
 /// How many Signal messages a thread page holds, and a person's timeline shows.
 const SIGNAL_THREAD_PAGE: i64 = 150;
-const SIGNAL_TIMELINE_LIMIT: i64 = 300;
 
 fn lock_db<'a>(
     state: &'a State<'a, AppState>,
@@ -100,22 +99,7 @@ async fn get_person_timeline(
         .await
         .map_err(|e| e.to_string())?;
     let mut conn = lock_db(&state)?;
-    let mut events = phone_events;
-    if let Some(thread) = signal_index::person_threads(&mut conn)?.remove(&lookup_key) {
-        events.extend(
-            signal_index::timeline(&mut conn, &thread, SIGNAL_TIMELINE_LIMIT)?
-                .into_iter()
-                .map(|e| tauri_plugin_relay_phone::models::ChannelEvent {
-                    channel: e.channel,
-                    kind: e.kind,
-                    direction: e.direction,
-                    at: e.at,
-                    body: e.body,
-                    duration_seconds: 0,
-                }),
-        );
-    }
-    db::load_merged_timeline(&mut conn, &lookup_key, events)
+    db::load_merged_timeline(&mut conn, &lookup_key, phone_events)
 }
 
 /// The numbers a conversation covers: all of a person's numbers, or the one address.
@@ -363,21 +347,6 @@ async fn take_launch_request(app: AppHandle) -> Result<Option<LaunchRequestDto>,
 }
 
 #[tauri::command]
-async fn toggle_star(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    lookup_key: String,
-) -> Result<AppSnapshotDto, String> {
-    {
-        let mut conn = lock_db(&state)?;
-        db::toggle_star(&mut conn, &lookup_key)?;
-    }
-    let perms = app.relay_phone().permissions().await.unwrap_or_default();
-    let mut conn = lock_db(&state)?;
-    db::load_snapshot(&mut conn, perms)
-}
-
-#[tauri::command]
 async fn set_checkin(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -597,7 +566,6 @@ pub fn run() {
             request_default_sms,
             open_default_apps_settings,
             take_launch_request,
-            toggle_star,
             set_checkin,
             add_cadence_preset,
             remove_cadence_preset,

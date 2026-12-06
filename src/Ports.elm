@@ -40,7 +40,6 @@ port module Ports exposing
     , setTheme
     , syncAndLoad
     , toggleReminder
-    , toggleStar
     )
 
 import Json.Encode as Encode
@@ -73,7 +72,6 @@ port requestDefaultSms : () -> Cmd msg
 port openDefaultAppsSettings : () -> Cmd msg
 
 
-port toggleStar : String -> Cmd msg
 
 
 port setCheckin : Encode.Value -> Cmd msg

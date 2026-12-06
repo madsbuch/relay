@@ -9,7 +9,7 @@ use diesel::sql_types::{BigInt, Text};
 use diesel::sqlite::SqliteConnection;
 
 use crate::db::{phone_suffix, DbResult};
-use crate::models::{ConversationDto, SmsMessageDto, SmsThreadDto, TimelineEventDto};
+use crate::models::{ConversationDto, SmsMessageDto, SmsThreadDto};
 use crate::schema::{people, signal_contacts, signal_groups, signal_messages};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -409,29 +409,6 @@ pub fn thread(
     })
 }
 
-/// A person's 1:1 Signal messages, for their timeline.
-pub fn timeline(conn: &mut SqliteConnection, thread_key: &str, limit: i64) -> DbResult<Vec<TimelineEventDto>> {
-    let rows = signal_messages::table
-        .filter(signal_messages::thread_key.eq(thread_key))
-        .order(signal_messages::sent_at.desc())
-        .limit(limit)
-        .select((signal_messages::id, signal_messages::direction, signal_messages::sent_at, signal_messages::body))
-        .load::<(i32, String, i64, String)>(conn)
-        .map_err(err)?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, direction, at, body)| TimelineEventDto {
-            id: format!("signal:{id}"),
-            channel: "signal".into(),
-            kind: "message".into(),
-            direction,
-            at,
-            body,
-            duration_seconds: 0,
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,7 +470,6 @@ mod tests {
         assert_eq!(group.messages[0].address, "Freja L", "group messages name their sender");
 
         assert!(delete_message(&mut conn, &chat, "u-freja", 1_000).unwrap());
-        assert_eq!(timeline(&mut conn, &chat, 10).unwrap().len(), 1);
 
         clear(&mut conn).unwrap();
         assert!(conversations(&mut conn, 10).unwrap().is_empty());

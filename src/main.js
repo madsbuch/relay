@@ -326,9 +326,6 @@ async function checkLaunchRequest() {
 window.addEventListener("relay:launch", checkLaunchRequest);
 checkLaunchRequest();
 
-app.ports.toggleStar.subscribe((lookupKey) => {
-  callSnapshot("toggle_star", { lookupKey });
-});
 
 app.ports.setCheckin.subscribe(({ lookupKey, days }) => {
   callSnapshot("set_checkin", { lookupKey, days });

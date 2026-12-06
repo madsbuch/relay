@@ -106,7 +106,7 @@ pub fn open_in_memory() -> DbResult<SqliteConnection> {
 }
 
 /// Mirror device contacts and latest phone channel touches into SQLite without overwriting
-/// user-managed Relay fields (starred, check-in cadence, personal notes, tags, reminders).
+/// user-managed Relay fields (check-in cadence, personal notes, tags, reminders).
 pub fn sync_device_data(
     conn: &mut SqliteConnection,
     contacts: &[DeviceContact],
@@ -199,7 +199,7 @@ pub fn load_snapshot(
 ) -> DbResult<AppSnapshotDto> {
 
     let person_rows = people::table
-        .order((people::starred.desc(), people::display_name.asc()))
+        .order(people::display_name.asc())
         .select(PersonRow::as_select())
         .load(conn)
         .map_err(err)?;
@@ -262,7 +262,6 @@ pub fn load_snapshot(
                 emails,
                 device_note: p.device_note.clone(),
                 personal_note: p.personal_note.clone(),
-                starred: p.starred != 0,
                 checkin_days: p.checkin_days,
                 last_touch_at: p.last_touch_at,
                 last_touch_channel: p.last_touch_channel.clone().unwrap_or_default(),
@@ -356,20 +355,6 @@ pub fn load_merged_timeline(
 
     events.sort_by(|a, b| b.at.cmp(&a.at));
     Ok(events)
-}
-
-pub fn toggle_star(conn: &mut SqliteConnection, lookup_key: &str) -> DbResult<()> {
-    let current: i32 = people::table
-        .find(lookup_key)
-        .select(people::starred)
-        .first(conn)
-        .map_err(err)?;
-    let next = if current == 0 { 1 } else { 0 };
-    diesel::update(people::table.find(lookup_key))
-        .set(people::starred.eq(next))
-        .execute(conn)
-        .map_err(err)?;
-    Ok(())
 }
 
 pub fn set_checkin(

@@ -339,12 +339,6 @@ select {
   border-color: var(--border-strong);
 }
 
-.icon-btn.starred {
-  color: var(--update);
-  border-color: var(--update-border);
-  background: var(--update-bg);
-}
-
 .search-input {
   width: 100%;
   padding: 11px 14px;
