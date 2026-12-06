@@ -620,13 +620,11 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 // An old Signal without signal.me links: open the app instead.
             }
         }
-        val launch = activity.packageManager.getLaunchIntentForPackage(signal)
-        if (launch == null) {
+        if (ChatListener.launchApp(activity, signal)) {
+            invoke.resolve()
+        } else {
             invoke.reject("Signal isn't installed on this phone")
-            return
         }
-        activity.startActivity(launch)
-        invoke.resolve()
     }
 
     /** Relay's App info page, where Android 13+ hides "Allow restricted settings". */

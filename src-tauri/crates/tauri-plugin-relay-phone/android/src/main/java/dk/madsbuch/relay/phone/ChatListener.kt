@@ -120,9 +120,24 @@ class ChatListener : NotificationListenerService() {
                 } catch (_: Exception) {
                 }
             }
-            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                ?: throw ReplyFailed("${label(app)} isn't installed")
-            context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (!launchApp(context, pkg)) throw ReplyFailed("${label(app)} isn't installed")
+        }
+
+        /**
+         * Opens another app's main screen. Asked by intent rather than looked up, so it
+         * works even where Android hides the app from Relay; false if it isn't there.
+         */
+        fun launchApp(context: Context, pkg: String): Boolean {
+            val main = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(pkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return try {
+                context.startActivity(main)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         fun label(app: String) = if (app == "whatsapp") "WhatsApp" else "Messenger"

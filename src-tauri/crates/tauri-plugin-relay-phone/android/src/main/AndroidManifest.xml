@@ -20,6 +20,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- Android 11+ hides other apps unless named: Signal (to open its chats), and the
+         chat apps ChatListener reads (to know they're installed, and open them). -->
+    <queries>
+        <package android:name="org.thoughtcrime.securesms" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.facebook.orca" />
+        <package android:name="com.facebook.mlite" />
+    </queries>
+
     <application>
         <!-- Lets the share sheet read images Relay shares (the Signal link code), and Android
              write picture messages (MMS) it downloads for Relay. -->
