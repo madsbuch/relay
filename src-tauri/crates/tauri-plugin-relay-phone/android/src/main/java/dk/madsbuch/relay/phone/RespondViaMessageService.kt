@@ -14,11 +14,16 @@ class RespondViaMessageService : Service() {
             val to = Recipients.address(intent.data)
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!to.isNullOrEmpty() && !text.isNullOrEmpty()) {
-                try {
-                    SmsSender.send(this, to, text)
-                } catch (_: Exception) {
-                    // Nothing to report to: the caller already moved on.
-                }
+                // Off the main thread: send() waits for the result, which arrives on it.
+                Thread {
+                    try {
+                        SmsSender.send(this, to, text)
+                    } catch (_: Exception) {
+                        // Nothing to report to: the caller already moved on.
+                    }
+                    stopSelf(startId)
+                }.start()
+                return START_NOT_STICKY
             }
         }
         stopSelf(startId)

@@ -301,8 +301,10 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         }
         background.execute {
             try {
-                SmsSender.send(activity, to, body)
-                invoke.resolve()
+                val confirmed = SmsSender.send(activity, to, body)
+                invoke.resolve(JSObject().put("confirmed", confirmed))
+            } catch (e: SmsSender.SendFailed) {
+                invoke.reject("Text not sent: ${e.message}")
             } catch (e: Exception) {
                 invoke.reject("Could not send text: ${e.message}")
             }

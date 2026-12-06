@@ -32,8 +32,9 @@ internal object SmsStore {
         return context.contentResolver.insert(Sms.Inbox.CONTENT_URI, values)
     }
 
-    fun insertOutgoing(context: Context, address: String, body: String): Uri? {
+    fun insertOutgoing(context: Context, address: String, body: String, subscriptionId: Int): Uri? {
         val values = ContentValues().apply {
+            if (subscriptionId >= 0) put(Sms.SUBSCRIPTION_ID, subscriptionId)
             put(Sms.ADDRESS, address)
             put(Sms.BODY, body)
             put(Sms.DATE, System.currentTimeMillis())

@@ -10,6 +10,7 @@ import android.net.Uri
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != SmsSender.ACTION_SENT) return
+        SmsSender.onPartResult(intent.getIntExtra(SmsSender.EXTRA_SEND_ID, -1), resultCode)
         val uri = intent.getStringExtra(SmsSender.EXTRA_URI)?.let(Uri::parse)
         if (uri != null) {
             try {

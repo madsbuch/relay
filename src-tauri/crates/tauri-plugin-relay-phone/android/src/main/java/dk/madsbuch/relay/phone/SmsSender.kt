@@ -1,35 +1,64 @@
 package dk.madsbuch.relay.phone
 
+import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object SmsSender {
     const val ACTION_SENT = "dk.madsbuch.relay.phone.SMS_SENT"
     const val EXTRA_URI = "uri"
     const val EXTRA_LAST_PART = "lastPart"
+    const val EXTRA_SEND_ID = "sendId"
+
+    /** How long [send] waits for the radio to report each text. */
+    private const val RESULT_TIMEOUT_SECONDS = 45L
 
     private val requestCodes = AtomicInteger((System.currentTimeMillis() % 100_000).toInt())
+    private val sendIds = AtomicInteger(1)
+    private val pending = ConcurrentHashMap<Int, Outcome>()
 
-    private fun smsManager(context: Context): SmsManager =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(SmsManager::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
-        }
+    /** The per-part results of one text, filled in by [SmsStatusReceiver]. */
+    private class Outcome(parts: Int) {
+        val done = CountDownLatch(parts)
+        @Volatile var failure: Int? = null
+    }
+
+    class SendFailed(message: String) : Exception(message)
 
     /**
-     * Sends a text. As the default SMS app Relay records it in the SMS store itself
-     * (outbox, then sent or failed); otherwise Android records it.
+     * Sends a text and waits until Android reports whether it went out, so a text is never
+     * dropped silently: Android can discard it before it is sent (no SIM chosen for texts,
+     * airplane mode), and only says so through the sent intents.
+     *
+     * As the default SMS app Relay records it in the SMS store itself (outbox, then sent or
+     * failed, by [SmsStatusReceiver]); otherwise Android records it.
+     *
+     * Returns false if Android hasn't reported back in time: the text may still go out.
      */
-    fun send(context: Context, to: String, body: String) {
-        val manager = smsManager(context)
+    fun send(context: Context, to: String, body: String): Boolean {
+        val subscriptionId = smsSubscription(context)
+        val manager = smsManager(context, subscriptionId)
         val parts = manager.divideMessage(body)
-        val uri = if (SmsStore.isDefaultSmsApp(context)) SmsStore.insertOutgoing(context, to, body) else null
+        if (parts.isEmpty()) throw SendFailed("The text is empty")
+        val uri = if (SmsStore.isDefaultSmsApp(context)) {
+            SmsStore.insertOutgoing(context, to, body, subscriptionId)
+        } else {
+            null
+        }
+
+        val sendId = sendIds.getAndIncrement()
+        val outcome = Outcome(parts.size)
+        pending[sendId] = outcome
 
         val sentIntents = ArrayList<PendingIntent>(parts.size)
         for (i in parts.indices) {
@@ -37,6 +66,7 @@ internal object SmsSender {
                 .setAction(ACTION_SENT)
                 .putExtra(EXTRA_URI, uri?.toString())
                 .putExtra(EXTRA_LAST_PART, i == parts.size - 1)
+                .putExtra(EXTRA_SEND_ID, sendId)
             sentIntents.add(
                 PendingIntent.getBroadcast(
                     context,
@@ -48,16 +78,76 @@ internal object SmsSender {
         }
 
         try {
-            if (parts.size > 1) {
-                manager.sendMultipartTextMessage(to, null, parts, sentIntents, null)
-            } else {
-                manager.sendTextMessage(to, null, body, sentIntents[0], null)
+            try {
+                if (parts.size > 1) {
+                    manager.sendMultipartTextMessage(to, null, parts, sentIntents, null)
+                } else {
+                    manager.sendTextMessage(to, null, parts[0], sentIntents[0], null)
+                }
+            } catch (e: Exception) {
+                uri?.let { SmsStore.markFailed(context, it, -1) }
+                throw SendFailed(e.message ?: e.javaClass.simpleName)
+            } finally {
+                RelayEvents.smsChanged()
             }
-        } catch (e: Exception) {
-            uri?.let { SmsStore.markFailed(context, it, -1) }
-            RelayEvents.smsChanged()
-            throw e
+
+            if (!outcome.done.await(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return false
+            outcome.failure?.let { throw SendFailed(describe(it)) }
+            return true
+        } finally {
+            pending.remove(sendId)
         }
-        RelayEvents.smsChanged()
+    }
+
+    /** Called by [SmsStatusReceiver] for each part of a text. */
+    fun onPartResult(sendId: Int, resultCode: Int) {
+        val outcome = pending[sendId] ?: return
+        if (resultCode != Activity.RESULT_OK && outcome.failure == null) outcome.failure = resultCode
+        outcome.done.countDown()
+    }
+
+    /**
+     * The SIM to send from: the one chosen for texts, else the default one, else (on a
+     * dual-SIM phone set to "ask every time") the first active SIM. Left to Android, such a
+     * phone can drop a text from an app that isn't in the foreground.
+     */
+    private fun smsSubscription(context: Context): Int {
+        var id = SubscriptionManager.getDefaultSmsSubscriptionId()
+        if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID) id = SubscriptionManager.getDefaultSubscriptionId()
+        if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID &&
+            context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                val subs = context.getSystemService(SubscriptionManager::class.java)
+                    ?.activeSubscriptionInfoList
+                subs?.firstOrNull()?.let { id = it.subscriptionId }
+            } catch (_: SecurityException) {
+            }
+        }
+        return id
+    }
+
+    private fun smsManager(context: Context, subscriptionId: Int): SmsManager {
+        val valid = subscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val base = context.getSystemService(SmsManager::class.java)
+            if (valid) base.createForSubscriptionId(subscriptionId) else base
+        } else {
+            @Suppress("DEPRECATION")
+            if (valid) SmsManager.getSmsManagerForSubscriptionId(subscriptionId) else SmsManager.getDefault()
+        }
+    }
+
+    fun describe(resultCode: Int): String = when (resultCode) {
+        SmsManager.RESULT_ERROR_RADIO_OFF -> "The phone's mobile radio is off (airplane mode?)"
+        SmsManager.RESULT_ERROR_NO_SERVICE -> "No mobile service right now"
+        SmsManager.RESULT_ERROR_NULL_PDU -> "Android couldn't encode the text"
+        SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "Android's limit on texts sent was reached; try again shortly"
+        SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+        SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED,
+        -> "Android blocked a text to this short number"
+        32 /* RESULT_NO_DEFAULT_SMS_APP */ -> "Android needs a default SMS app to send this"
+        24 /* RESULT_RIL_NETWORK_REJECT */ -> "The mobile network rejected the text"
+        else -> "The text wasn't sent (Android error $resultCode)"
     }
 }

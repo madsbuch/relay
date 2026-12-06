@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <!-- Default SMS app: send, receive, notify. -->
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Used, if granted, only to pick a SIM on dual-SIM phones set to "ask every time". -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
