@@ -287,18 +287,13 @@ select {
   gap: 11px;
 }
 
+/* The app icon (design/logo.svg), the same in both themes. */
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  background: var(--bg-avatar);
-  border: 1px solid var(--border-strong);
-  color: var(--avatar-ink);
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 14px;
-  letter-spacing: -0.02em;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: url("../design/logo.svg") center / cover no-repeat;
 }
 
 .brand-title {

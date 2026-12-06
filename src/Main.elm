@@ -1518,7 +1518,7 @@ viewMainShell model =
         [ header [ class "topbar" ]
             [ div [ class "topbar-row" ]
                 [ div [ class "brand" ]
-                    [ span [ class "brand-mark" ] [ text "R" ]
+                    [ span [ class "brand-mark", attribute "aria-hidden" "true" ] []
                     , div []
                         [ h1 [ class "brand-title" ] [ text "Relay" ]
                         , p [ class "brand-sub" ]

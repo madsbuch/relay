@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "app": "tauri dev",
-    "icons": "tauri icon design/logo.svg",
+    "icons": "tauri icon design/icon.json",
     "android:init": "tauri android init --ci && bun scripts/android-signing.mjs && bun run icons",
     "android:dev": "tauri android dev",
     "build:android": "tauri android build --apk --target aarch64",

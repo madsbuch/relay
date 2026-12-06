@@ -1,18 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <radialGradient id="bg" cx="35%" cy="28%" r="85%">
-      <stop offset="0%" stop-color="#14221C"/>
-      <stop offset="60%" stop-color="#0A100D"/>
-      <stop offset="100%" stop-color="#030404"/>
-    </radialGradient>
-  </defs>
+  <!-- Relay: an R whose leg is passed on to the next node. -->
+  <defs><radialGradient id="bg" cx="35%" cy="28%" r="85%"><stop offset="0%" stop-color="#16271F"/><stop offset="60%" stop-color="#0A100D"/><stop offset="100%" stop-color="#030404"/></radialGradient></defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <rect x="8" y="8" width="496" height="496" rx="104" fill="none" stroke="#C4DACE" stroke-opacity="0.18" stroke-width="4"/>
-  <!-- Switchboard signal bridge arcs -->
-  <path d="M 148 332 C 148 214, 240 164, 356 164" fill="none" stroke="#EEF5F1" stroke-width="32" stroke-linecap="round"/>
-  <path d="M 156 348 C 272 348, 364 298, 364 180" fill="none" stroke="#8DD6B5" stroke-width="32" stroke-linecap="round" opacity="0.9"/>
-  <!-- Endpoint nodes -->
-  <circle cx="152" cy="340" r="32" fill="#EEF5F1"/>
-  <circle cx="360" cy="172" r="32" fill="#8DD6B5"/>
-  <circle cx="256" cy="256" r="18" fill="#0A100D" stroke="#EEF5F1" stroke-width="10"/>
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="none" stroke="#C4DACE" stroke-opacity="0.14" stroke-width="4"/>
+  <g transform="translate(-8 -12)">
+    <!-- R: stem and bowl -->
+    <path d="M 176 384 V 136 h 92 a 74 74 0 0 1 0 148 h -92" fill="none" stroke="#EEF5F1" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Its leg sweeps out to a node: a message passed on -->
+    <path d="M 262 284 C 300 300 322 340 344 368" fill="none" stroke="#8DD6B5" stroke-width="40" stroke-linecap="round"/>
+    <circle cx="352" cy="378" r="34" fill="#8DD6B5"/>
+  </g>
 </svg>
