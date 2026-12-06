@@ -195,6 +195,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(page_thread(all, before, limit))
     }
 
+    pub async fn set_system_bars(&self, _dark: bool, _color: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn open_contact(&self, _lookup_key: &str) -> crate::Result<()> {
         Ok(())
     }

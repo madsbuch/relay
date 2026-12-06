@@ -67,6 +67,14 @@ impl<R: Runtime> RelayPhone<R> {
         .await
     }
 
+    pub async fn set_system_bars(&self, dark: bool, color: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("setSystemBars", json!({ "dark": dark, "color": color }))
+            .await
+            .unwrap_or_default();
+        Ok(())
+    }
+
     pub async fn open_contact(&self, lookup_key: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
             .call("openContact", json!({ "lookupKey": lookup_key }))

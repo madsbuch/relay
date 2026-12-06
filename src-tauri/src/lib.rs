@@ -284,6 +284,14 @@ async fn toggle_reminder(
 }
 
 #[tauri::command]
+async fn set_system_bars(app: AppHandle, dark: bool, color: String) -> Result<(), String> {
+    app.relay_phone()
+        .set_system_bars(dark, &color)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn open_contact(app: AppHandle, lookup_key: String) -> Result<(), String> {
     app.relay_phone()
         .open_contact(&lookup_key)
@@ -347,6 +355,7 @@ pub fn run() {
             create_reminder,
             toggle_reminder,
             open_contact,
+            set_system_bars,
             open_sms,
             open_dialer,
             open_email,

@@ -3,7 +3,9 @@ package dk.madsbuch.relay.phone
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -14,6 +16,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import androidx.core.view.WindowCompat
 import java.util.concurrent.Executors
 
 private const val ALIAS_CONTACTS = "contacts"
@@ -35,6 +38,12 @@ class SmsThreadArgs {
     var phones: List<String> = listOf()
     var before: Long? = null
     var limit: Int = 150
+}
+
+@InvokeArg
+class SystemBarsArgs {
+    var dark: Boolean = true
+    var color: String = "#030404"
 }
 
 @InvokeArg
@@ -175,6 +184,34 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(Channels.smsThread(resolver, args.phones, args.before, limit))
             } catch (e: Exception) {
                 invoke.reject("Failed to read SMS thread: ${e.message}")
+            }
+        }
+    }
+
+    /** Matches the status and navigation bars to the app theme: icon contrast and background. */
+    @Command
+    fun setSystemBars(invoke: Invoke) {
+        val args = invoke.parseArgs(SystemBarsArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                val window = activity.window
+                val color = Color.parseColor(args.color)
+                // Ignored once the app is edge-to-edge (Android 15+), where the page shows through.
+                @Suppress("DEPRECATION")
+                window.statusBarColor = color
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = color
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Drop the translucent scrim Android puts behind 3-button navigation.
+                    window.isNavigationBarContrastEnforced = false
+                    window.isStatusBarContrastEnforced = false
+                }
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !args.dark
+                controller.isAppearanceLightNavigationBars = !args.dark
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("Could not style system bars: ${e.message}")
             }
         }
     }

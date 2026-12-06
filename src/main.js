@@ -34,6 +34,15 @@ function applyTheme(pref, animate) {
   if (meta) {
     meta.setAttribute("content", resolved === "light" ? "#f4f7f5" : "#030404");
   }
+  styleSystemBars(resolved);
+}
+
+// Android's status and navigation bars ignore theme-color, so style them natively.
+function styleSystemBars(resolved) {
+  invoke("set_system_bars", {
+    dark: resolved !== "light",
+    color: resolved === "light" ? "#f4f7f5" : "#030404",
+  }).catch(() => {});
 }
 
 // Wall-clock time as "milliseconds since a local-midnight epoch": UTC ms shifted by the
@@ -51,6 +60,8 @@ function localizeSnapshot(snap) {
   }
   return snap;
 }
+
+styleSystemBars(document.documentElement.dataset.theme || "dark");
 
 const app = Elm.Main.init({
   node: document.getElementById("app"),
