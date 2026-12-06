@@ -41,6 +41,7 @@ impl<R: Runtime> RelayPhone<R> {
             can_send: true,
             notifications: true,
             default_sms: false,
+            default_sms_app: String::new(),
         })
     }
 

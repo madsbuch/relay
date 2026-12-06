@@ -135,6 +135,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         .put("canSend", hasPerm(ALIAS_SEND))
         .put("notifications", notificationsAllowed())
         .put("defaultSms", SmsStore.isDefaultSmsApp(activity))
+        .put("defaultSmsApp", SmsStore.defaultSmsAppName(activity))
 
     override fun load(webView: WebView) {
         RelayEvents.attach(webView)

@@ -14,6 +14,9 @@ pub struct PermissionStatus {
     /// Relay is the phone's default SMS app.
     #[serde(default)]
     pub default_sms: bool,
+    /// The app Android's telephony names as the default SMS app ("" when none).
+    #[serde(default)]
+    pub default_sms_app: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

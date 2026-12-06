@@ -56,6 +56,7 @@ type alias Permissions =
     , canSend : Bool
     , notifications : Bool
     , defaultSms : Bool
+    , defaultSmsApp : String
     }
 
 
@@ -236,6 +237,7 @@ emptySnapshot =
         , canSend = False
         , notifications = False
         , defaultSms = False
+        , defaultSmsApp = ""
         }
     , people = []
     , tags = []
@@ -288,13 +290,14 @@ init flags =
 
 permissionsDecoder : Decoder Permissions
 permissionsDecoder =
-    Decode.map6 Permissions
+    Decode.map7 Permissions
         (Decode.field "contacts" Decode.bool)
         (Decode.field "sms" Decode.bool)
         (Decode.field "calls" Decode.bool)
         (optionalBool "canSend")
         (optionalBool "notifications")
         (optionalBool "defaultSms")
+        (Decode.oneOf [ Decode.field "defaultSmsApp" Decode.string, Decode.succeed "" ])
 
 
 optionalBool : String -> Decoder Bool
@@ -3040,6 +3043,11 @@ viewMessages model =
                 [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
                 , p [ class "person-sub wrap" ]
                     [ text "Receive, read and reply to texts here, with notifications. Picture and group messages (MMS) and chat features (RCS) aren't supported yet: while Relay is your SMS app they won't arrive." ]
+                , if String.isEmpty perms.defaultSmsApp then
+                    text ""
+
+                  else
+                    p [ class "person-sub wrap" ] [ text ("Android's SMS app now: " ++ perms.defaultSmsApp) ]
                 , div [ class "topbar-row" ]
                     [ button [ class "link-btn", onClick OpenDefaultAppsSettings ] [ text "Default apps settings" ]
                     , button [ class "btn-primary", onClick RequestDefaultSms ] [ text "Make default" ]

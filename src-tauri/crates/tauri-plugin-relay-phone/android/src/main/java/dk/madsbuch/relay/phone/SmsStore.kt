@@ -1,8 +1,10 @@
 package dk.madsbuch.relay.phone
 
+import android.app.role.RoleManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.Telephony
 import android.provider.Telephony.Sms
 import android.telephony.SmsMessage
@@ -12,8 +14,34 @@ import android.telephony.SmsMessage
  * Android ignores these writes, and stores sent and received texts itself.
  */
 internal object SmsStore {
+    /**
+     * Relay holds the SMS role (Android 10+), or is the default SMS package. Some phones'
+     * telephony reports a different package than the role holder, so the role decides.
+     */
     fun isDefaultSmsApp(context: Context): Boolean =
-        Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+        holdsSmsRole(context) || Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+
+    private fun holdsSmsRole(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return try {
+            val roles = context.getSystemService(RoleManager::class.java)
+            roles != null && roles.isRoleAvailable(RoleManager.ROLE_SMS) && roles.isRoleHeld(RoleManager.ROLE_SMS)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** The app Android's telephony names as the default SMS app, by name where it can. */
+    fun defaultSmsAppName(context: Context): String {
+        val pkg = Telephony.Sms.getDefaultSmsPackage(context) ?: return ""
+        if (pkg == context.packageName) return "Relay"
+        return try {
+            val pm = context.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) {
+            pkg
+        }
+    }
 
     fun insertIncoming(context: Context, parts: Array<SmsMessage>, subscriptionId: Int): Uri? {
         val first = parts.firstOrNull() ?: return null
