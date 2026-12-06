@@ -169,6 +169,8 @@ pub struct SmsMessageDto {
     pub at: i64,
     pub body: String,
     pub read: bool,
+    /// Pictures in a picture message (MMS), as data URLs.
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

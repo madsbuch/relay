@@ -212,6 +212,7 @@ impl<R: Runtime> RelayPhone<R> {
                 at: now - m.minutes_ago * 60_000,
                 body: m.body.into(),
                 read: true,
+                images: Vec::new(),
             })
             .collect();
         let sent = self.sent.lock().map(|s| s.clone()).unwrap_or_default();
@@ -270,6 +271,7 @@ impl<R: Runtime> RelayPhone<R> {
             at: now_ms(),
             body: body.into(),
             read: true,
+            images: Vec::new(),
         });
         Ok(())
     }
@@ -400,6 +402,7 @@ mod tests {
             at,
             body: format!("m{at}"),
             read: true,
+            images: Vec::new(),
         }
     }
 

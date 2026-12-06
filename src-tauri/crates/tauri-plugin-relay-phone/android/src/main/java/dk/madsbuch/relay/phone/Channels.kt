@@ -137,9 +137,11 @@ internal object Channels {
         before: Long?,
         limit: Int,
     ): JSObject {
-        val messages = ArrayList<JSObject>()
-        var hasMore = false
+        // Texts and picture messages (MMS) live apart; read a page of each and merge.
+        val candidates = ArrayList<Pair<Long, JSObject>>()
         val byThread = threadId != null && threadId > 0
+        val threadIds = HashSet<Long>()
+        if (byThread) threadIds.add(threadId!!)
 
         threadSelection(phones, threadId)?.let { (numberWhere, numberArgs) ->
             val where = StringBuilder("(").append(numberWhere).append(")")
@@ -153,18 +155,14 @@ internal object Channels {
 
             resolver.query(
                 Sms.CONTENT_URI,
-                arrayOf(Sms._ID, Sms.ADDRESS, Sms.DATE, Sms.TYPE, Sms.BODY, Sms.READ),
+                arrayOf(Sms._ID, Sms.ADDRESS, Sms.DATE, Sms.TYPE, Sms.BODY, Sms.READ, Sms.THREAD_ID),
                 where.toString(),
                 args.toTypedArray(),
                 "${Sms.DATE} DESC",
             )?.use { cursor ->
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && candidates.size <= limit) {
                     val address = cursor.getString(1)
                     if (!byThread && !sameNumber(address, phones)) continue
-                    if (messages.size >= limit) {
-                        hasMore = true
-                        break
-                    }
                     val (direction, status) = when (cursor.getInt(3)) {
                         Sms.MESSAGE_TYPE_INBOX -> "incoming" to "received"
                         Sms.MESSAGE_TYPE_SENT -> "outgoing" to "sent"
@@ -172,25 +170,55 @@ internal object Channels {
                         Sms.MESSAGE_TYPE_FAILED -> "outgoing" to "failed"
                         else -> continue
                     }
-                    messages.add(
-                        JSObject()
+                    threadIds.add(cursor.getLong(6))
+                    val at = cursor.getLong(2)
+                    candidates.add(
+                        at to JSObject()
                             .put("id", cursor.getLong(0))
                             .put("address", address ?: "")
                             .put("direction", direction)
                             .put("status", status)
-                            .put("at", cursor.getLong(2))
+                            .put("at", at)
                             .put("body", cursor.getString(4) ?: "")
-                            .put("read", cursor.getInt(5) != 0),
+                            .put("read", cursor.getInt(5) != 0)
+                            .put("images", JSArray()),
                     )
                 }
             }
         }
 
+        if (!byThread) threadIds.addAll(MmsStore.threadIdsFor(resolver, phones))
+        val mms = MmsStore.rows(resolver, threadIds, before, limit + 1)
+        for (row in mms) candidates.add(row.atMs to JSObject().put("mms", row.id))
+
+        candidates.sortByDescending { it.first }
+        val hasMore = candidates.size > limit
+        val page = candidates.take(limit)
+
+        val rowsById = mms.associateBy { it.id }
         val result = JSArray()
-        for (msg in messages.asReversed()) {
-            result.put(msg)
+        for ((_, msg) in page.asReversed()) {
+            val row = if (msg.has("mms")) rowsById[msg.getLong("mms")] else null
+            result.put(if (row != null) mmsMessage(resolver, row) else msg)
         }
         return JSObject().put("messages", result).put("hasMore", hasMore)
+    }
+
+    /** A picture message as a thread message; its id is negative, apart from texts' ids. */
+    private fun mmsMessage(resolver: ContentResolver, row: MmsStore.Row): JSObject {
+        val content = MmsStore.content(resolver, row.id)
+        val images = JSArray()
+        content.imageParts.forEach { part -> MmsStore.imageDataUrl(resolver, part)?.let { images.put(it) } }
+        val body = if (content.text.isEmpty() && content.imageParts.isEmpty()) "Picture message" else content.text
+        return JSObject()
+            .put("id", -row.id)
+            .put("address", MmsStore.address(resolver, row.id, row.incoming))
+            .put("direction", row.direction)
+            .put("status", row.status)
+            .put("at", row.atMs)
+            .put("body", body)
+            .put("read", row.read)
+            .put("images", images)
     }
 
     /** Latest message per Android conversation, newest first, with unread counts. */
@@ -199,7 +227,16 @@ internal object Channels {
         // Relay can discount the ones it has already shown: Android only lets the default
         // SMS app store read state.
         // replied: the user has written in this conversation (any message not received).
-        class Entry(val obj: JSObject, val unreadAt: MutableList<Long>, var replied: Boolean)
+        class Entry(
+            var address: String,
+            var at: Long,
+            var direction: String,
+            var status: String,
+            var snippet: String,
+            val unreadAt: MutableList<Long>,
+            var replied: Boolean,
+            var mms: MmsStore.Row? = null,
+        )
 
         val byThread = LinkedHashMap<Long, Entry>()
         resolver.query(
@@ -222,7 +259,6 @@ internal object Channels {
                     }
                     continue
                 }
-                if (byThread.size >= limit) continue
                 val direction = if (type == Sms.MESSAGE_TYPE_INBOX) "incoming" else "outgoing"
                 val status = when (type) {
                     Sms.MESSAGE_TYPE_INBOX -> "received"
@@ -231,25 +267,62 @@ internal object Channels {
                     else -> "sending"
                 }
                 byThread[threadId] = Entry(
-                    JSObject()
-                        .put("threadId", threadId)
-                        .put("address", cursor.getString(1) ?: "")
-                        .put("at", cursor.getLong(2))
-                        .put("direction", direction)
-                        .put("status", status)
-                        .put("snippet", cursor.getString(4) ?: ""),
+                    cursor.getString(1) ?: "",
+                    cursor.getLong(2),
+                    direction,
+                    status,
+                    cursor.getString(4) ?: "",
                     if (unreadIncoming) mutableListOf(cursor.getLong(2)) else mutableListOf(),
                     type != Sms.MESSAGE_TYPE_INBOX,
                 )
             }
         }
 
+        // Picture messages: the latest one may be newer than the latest text, or the
+        // conversation may have no texts at all.
+        for (row in MmsStore.rows(resolver, null, null, LATEST_MAX_ROWS)) {
+            val unreadIncoming = row.incoming && !row.read
+            val entry = byThread[row.threadId]
+            if (entry == null) {
+                byThread[row.threadId] = Entry(
+                    "",
+                    row.atMs,
+                    row.direction,
+                    row.status,
+                    "",
+                    if (unreadIncoming) mutableListOf(row.atMs) else mutableListOf(),
+                    !row.incoming,
+                    row,
+                )
+                continue
+            }
+            if (!row.incoming) entry.replied = true
+            if (unreadIncoming && entry.unreadAt.size < UNREAD_MAX) entry.unreadAt.add(row.atMs)
+            if (row.atMs > entry.at) {
+                entry.at = row.atMs
+                entry.direction = row.direction
+                entry.status = row.status
+                entry.mms = row
+            }
+        }
+
         val result = JSArray()
-        for (entry in byThread.values) {
+        for ((threadId, entry) in byThread.entries.sortedByDescending { it.value.at }.take(limit)) {
+            entry.mms?.let { row ->
+                entry.snippet = MmsStore.snippet(MmsStore.content(resolver, row.id))
+                if (entry.address.isEmpty()) entry.address = MmsStore.address(resolver, row.id, row.incoming)
+            }
+            entry.unreadAt.sortDescending()
             val unreadAt = JSArray()
             entry.unreadAt.forEach { unreadAt.put(it) }
             result.put(
-                entry.obj
+                JSObject()
+                    .put("threadId", threadId)
+                    .put("address", entry.address)
+                    .put("at", entry.at)
+                    .put("direction", entry.direction)
+                    .put("status", entry.status)
+                    .put("snippet", entry.snippet)
                     .put("unread", entry.unreadAt.size)
                     .put("unreadAt", unreadAt)
                     .put("replied", entry.replied),
@@ -265,7 +338,9 @@ internal object Channels {
             put(Sms.READ, 1)
             put(Sms.SEEN, 1)
         }
-        return resolver.update(Sms.CONTENT_URI, values, "($where) AND ${Sms.READ} = 0", args)
+        val texts = resolver.update(Sms.CONTENT_URI, values, "($where) AND ${Sms.READ} = 0", args)
+        val threads = if (threadId != null && threadId > 0) setOf(threadId) else MmsStore.threadIdsFor(resolver, phones)
+        return texts + MmsStore.markRead(resolver, threads)
     }
 
     fun latestTouches(

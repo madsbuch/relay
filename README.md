@@ -16,8 +16,11 @@ SMS store, so other apps still see them), notifies per sender, sends texts, and 
 `sms:`/`smsto:` links from other apps. The Android components live in the plugin's
 manifest: `src-tauri/crates/tauri-plugin-relay-phone/android/src/main/AndroidManifest.xml`.
 
-Not supported yet: picture and group messages (MMS) and RCS chat. While Relay is the
-default SMS app, an incoming MMS only produces a "not received" notification.
+Picture messages (MMS) show in threads: pictures above the text, tap one for full
+screen. As default SMS app Relay downloads incoming MMS itself (Android fetches them over
+mobile data into a file Relay shares with it, `MmsDownloader.kt`), stores them in
+Android's message store and notifies; a failed download says why. Group MMS land in one
+conversation with everyone. Not supported yet: sending MMS, and RCS chat.
 
 On a dual-SIM phone, pick the SIM texts leave from under the composer ("Send from"; Relay
 asks to read the phone state to list the SIMs). The pick is kept. With none picked, Relay

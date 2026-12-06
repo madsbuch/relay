@@ -18,7 +18,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>
-        <!-- Lets the share sheet read images Relay shares (the Signal link code). -->
+        <!-- Lets the share sheet read images Relay shares (the Signal link code), and Android
+             write picture messages (MMS) it downloads for Relay. -->
         <provider
             android:name="dk.madsbuch.relay.phone.RelayShareProvider"
             android:authorities="${applicationId}.relay.share"
@@ -84,6 +85,11 @@
         <!-- Sent/failed results for texts Relay sends. Internal only. -->
         <receiver
             android:name="dk.madsbuch.relay.phone.SmsStatusReceiver"
+            android:exported="false" />
+
+        <!-- Results of picture message (MMS) downloads. Internal only. -->
+        <receiver
+            android:name="dk.madsbuch.relay.phone.MmsDownloadReceiver"
             android:exported="false" />
 
         <!-- The to-do notification: refreshed when items fall due, after a restart or an update. -->

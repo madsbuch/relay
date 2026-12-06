@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="relay_share" path="relay-share/" />
+    <cache-path name="relay_mms" path="relay-mms/" />
 </paths>

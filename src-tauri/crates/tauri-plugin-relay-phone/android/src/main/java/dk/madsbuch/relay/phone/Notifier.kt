@@ -78,20 +78,22 @@ internal object Notifier {
         NotificationManagerCompat.from(context).notify(TAG_SMS, id, notification)
     }
 
+    /** A picture message Relay was told about but couldn't fetch. */
     @SuppressLint("MissingPermission")
-    fun showMmsUnsupported(context: Context) {
+    fun showMmsFailed(context: Context, from: String, reason: String) {
         if (!canNotify(context)) return
         ensureChannel(context)
-        val text = "Relay can't show picture or group messages (MMS) yet. " +
-            "Switch your default SMS app back to receive them."
+        val who = if (from.isBlank()) "someone" else (contactName(context, from) ?: from)
+        val text = "A picture message from $who couldn't be downloaded: $reason. " +
+            "Check that mobile data is on; the sender can send it again."
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.relay_ic_message)
-            .setContentTitle("Picture or group message not received")
+            .setContentTitle("Picture message not received")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
-            .setContentIntent(openApp(context, null, ID_MMS))
+            .setContentIntent(openApp(context, from.ifBlank { null }, ID_MMS))
             .build()
         NotificationManagerCompat.from(context).notify(TAG_SMS, ID_MMS, notification)
     }

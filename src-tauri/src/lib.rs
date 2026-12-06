@@ -148,6 +148,7 @@ async fn get_sms_thread(
                 at: m.at,
                 body: m.body,
                 read: m.read,
+                images: m.images,
             })
             .collect(),
         has_more: thread.has_more,

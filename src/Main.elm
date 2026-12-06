@@ -116,6 +116,7 @@ type alias SmsMessage =
     , atLocal : Int
     , body : String
     , read : Bool
+    , images : List String
     }
 
 
@@ -244,6 +245,7 @@ type alias Model =
     , themePref : String
     , nowLocal : Int
     , showSettings : Bool
+    , viewingImage : Maybe String
     , loading : Bool
     , error : Maybe String
     , snapshot : Snapshot
@@ -300,6 +302,7 @@ init flags =
       , themePref = flags.themePref
       , nowLocal = flags.nowLocal
       , showSettings = False
+      , viewingImage = Nothing
       , loading = True
       , error = Nothing
       , snapshot = emptySnapshot
@@ -402,15 +405,18 @@ timelinePayloadDecoder =
 
 smsMessageDecoder : Decoder SmsMessage
 smsMessageDecoder =
-    Decode.map8 SmsMessage
-        (Decode.field "id" Decode.int)
-        (Decode.field "address" Decode.string)
-        (Decode.field "direction" Decode.string)
-        (Decode.field "status" Decode.string)
-        (Decode.field "at" Decode.int)
-        (Decode.field "at_local" Decode.int)
-        (Decode.field "body" Decode.string)
-        (Decode.field "read" Decode.bool)
+    Decode.map2 (<|)
+        (Decode.map8 SmsMessage
+            (Decode.field "id" Decode.int)
+            (Decode.field "address" Decode.string)
+            (Decode.field "direction" Decode.string)
+            (Decode.field "status" Decode.string)
+            (Decode.field "at" Decode.int)
+            (Decode.field "at_local" Decode.int)
+            (Decode.field "body" Decode.string)
+            (Decode.field "read" Decode.bool)
+        )
+        (Decode.oneOf [ Decode.field "images" (Decode.list Decode.string), Decode.succeed [] ])
 
 
 smsThreadPageDecoder : Decoder SmsThreadPage
@@ -471,6 +477,7 @@ type Msg
     | OpenPerson String
     | ClosePerson
     | NavigateBack Int
+    | ViewImage String
     | ToggleSettings
     | SetTheme String
     | SyncNow
@@ -569,6 +576,9 @@ update msg model =
 
         ClosePerson ->
             goBack model
+
+        ViewImage url ->
+            ( { model | viewingImage = Just url }, Cmd.none )
 
         NavigateBack steps ->
             goBackTimes steps model
@@ -1156,6 +1166,7 @@ navDepth model =
         + count (model.newMessageTo /= Nothing)
         + screens
         + count model.showSettings
+        + count (model.viewingImage /= Nothing)
 
 
 currentScreen : Model -> Maybe Screen
@@ -1199,7 +1210,10 @@ the page it was opened from), then the new-message form, then the tab.
 -}
 goBack : Model -> ( Model, Cmd Msg )
 goBack model =
-    if model.showSettings then
+    if model.viewingImage /= Nothing then
+        ( { model | viewingImage = Nothing }, Cmd.none )
+
+    else if model.showSettings then
         ( { model | showSettings = False }, Cmd.none )
 
     else if currentScreen model /= Nothing then
@@ -1308,7 +1322,21 @@ view model =
 
           else
             text ""
+        , case model.viewingImage of
+            Just url ->
+                viewImageOverlay url
+
+            Nothing ->
+                text ""
         ]
+
+
+{-| A picture from a picture message, full screen. Tap or go back to close.
+-}
+viewImageOverlay : String -> Html Msg
+viewImageOverlay url =
+    div [ class "image-overlay", onClick (NavigateBack 1) ]
+        [ img [ src url, alt "Picture" ] [] ]
 
 
 viewMainShell : Model -> Html Msg
@@ -2675,7 +2703,20 @@ viewSmsBubble multiNumber endsGroup m =
                 )
             )
         ]
-        [ div [ class "bubble" ] [ text m.body ]
+        [ if List.isEmpty m.images then
+            text ""
+
+          else
+            div [ class "bubble-images" ]
+                (List.map
+                    (\url -> img [ class "bubble-image", src url, alt "Picture", onClick (ViewImage url) ] [])
+                    m.images
+                )
+        , if String.isEmpty m.body && not (List.isEmpty m.images) then
+            text ""
+
+          else
+            div [ class "bubble" ] [ text m.body ]
         , if endsGroup || statusLabel /= Nothing then
             span [ class "bubble-meta mono" ] [ text meta ]
 
@@ -3139,7 +3180,7 @@ viewMessages model =
             div [ class "card section default-sms-card" ]
                 [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
                 , p [ class "person-sub wrap" ]
-                    [ text "Receive, read and reply to texts here, with notifications. Picture and group messages (MMS) and chat features (RCS) aren't supported yet: while Relay is your SMS app they won't arrive." ]
+                    [ text "Receive, read and reply to texts here, with notifications. Picture messages (MMS) arrive too; sending them and chat features (RCS) aren't supported yet." ]
                 , if String.isEmpty perms.defaultSmsApp then
                     text ""
 

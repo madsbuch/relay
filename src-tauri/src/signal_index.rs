@@ -407,6 +407,7 @@ pub fn thread(
                 at,
                 body,
                 read: read != 0,
+                images: Vec::new(),
             })
             .collect(),
     })

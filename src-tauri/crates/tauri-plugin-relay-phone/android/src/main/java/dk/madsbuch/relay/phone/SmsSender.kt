@@ -167,6 +167,23 @@ internal object SmsSender {
         }
     }
 
+    /** This phone's own numbers, where Android knows them (often it doesn't). */
+    @Suppress("DEPRECATION")
+    fun ownNumbers(context: Context): List<String> {
+        if (!canListSims(context)) return emptyList()
+        return try {
+            context.getSystemService(SubscriptionManager::class.java)
+                ?.activeSubscriptionInfoList
+                ?.mapNotNull { it.number?.takeIf { n -> n.isNotBlank() } }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** The SIM to fetch a picture message with: the one it arrived on, if Android said. */
+    fun managerFor(context: Context, subscriptionId: Int): SmsManager = smsManager(context, subscriptionId)
+
     /** Active SIMs in slot order, or null without permission to list them. */
     private fun activeSims(context: Context): List<Int>? {
         if (!canListSims(context)) return null
