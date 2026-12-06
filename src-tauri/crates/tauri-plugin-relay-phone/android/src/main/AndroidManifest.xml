@@ -18,7 +18,7 @@
     <application>
         <!-- Lets the share sheet read images Relay shares (the Signal link code). -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="dk.madsbuch.relay.phone.RelayShareProvider"
             android:authorities="${applicationId}.relay.share"
             android:exported="false"
             android:grantUriPermissions="true">
