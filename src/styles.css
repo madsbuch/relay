@@ -997,7 +997,11 @@ select {
   font-size: 15px;
   line-height: 1.4;
   outline: none;
+  /* Grows with wrapped lines too (rows only counts line breaks), up to about 5 lines. */
+  field-sizing: content;
+  min-height: calc(1.4em + 22px);
   max-height: 140px;
+  overflow-y: auto;
 }
 
 .composer-input:focus {
