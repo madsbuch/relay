@@ -456,7 +456,7 @@ type Msg
     | SubmitLog String
     | SetReminderTitle String
     | SetReminderDue String
-    | SubmitReminder (Maybe String)
+    | SubmitReminder String
     | ToggleReminder Int
     | OpenNativeContact String
     | OpenNativeSms String
@@ -742,28 +742,24 @@ update msg model =
         SetReminderDue d ->
             ( { model | reminderDue = d }, Cmd.none )
 
-        SubmitReminder maybeKey ->
+        SubmitReminder lookupKey ->
             let
                 cleaned =
                     String.trim model.reminderTitle
+
+                due =
+                    reminderDueDraft model
             in
-            if String.isEmpty cleaned then
+            if String.isEmpty cleaned || String.isEmpty due then
                 ( model, Cmd.none )
 
             else
                 ( { model | reminderTitle = "", reminderDue = "" }
                 , Ports.createReminder
                     (Encode.object
-                        [ ( "lookup_key"
-                          , case maybeKey of
-                                Just k ->
-                                    Encode.string k
-
-                                Nothing ->
-                                    Encode.null
-                          )
+                        [ ( "lookup_key", Encode.string lookupKey )
                         , ( "title", Encode.string cleaned )
-                        , ( "due_at", Encode.string (String.trim model.reminderDue) )
+                        , ( "due_at", Encode.string due )
                         ]
                     )
                 )
@@ -1329,7 +1325,9 @@ viewMonitor model =
             model.snapshot.people |> List.filter (isCheckinDue model)
 
         openReminders =
-            model.snapshot.reminders |> List.filter (not << .completed)
+            model.snapshot.reminders
+                |> List.filter (not << .completed)
+                |> List.sortBy reminderOrder
 
         recentPeople =
             model.snapshot.people
@@ -1377,22 +1375,12 @@ viewMonitor model =
                 [ span [ class "section-label" ] [ text "Reminders" ]
                 , span [ class "section-count mono" ] [ text (String.fromInt (List.length openReminders)) ]
                 ]
-            , Html.form [ class "inline-form", onSubmit (SubmitReminder Nothing) ]
-                [ input
-                    [ type_ "text"
-                    , class "input"
-                    , placeholder "Add a follow-up reminder…"
-                    , value model.reminderTitle
-                    , onInput SetReminderTitle
-                    ]
-                    []
-                , button [ type_ "submit", class "btn-secondary" ] [ text "Add" ]
-                ]
             , if List.isEmpty openReminders then
-                text ""
+                div [ class "empty-state" ]
+                    [ p [] [ text "Nothing to follow up. Add reminders from a person's page." ] ]
 
               else
-                div [ class "card-list" ] (List.map viewReminderRow openReminders)
+                div [ class "card-list" ] (List.map (viewReminderRow model True) openReminders)
             ]
         , div [ class "section" ]
             [ div [ class "section-header" ]
@@ -1575,6 +1563,7 @@ viewPersonPage model person =
         personReminders =
             model.snapshot.reminders
                 |> List.filter (\r -> r.lookupKey == Just person.lookupKey)
+                |> List.sortBy (\r -> ( boolOrder r.completed, reminderOrder r ))
     in
     div [ class "shell" ]
         [ header [ class "topbar" ]
@@ -1807,7 +1796,7 @@ viewPersonPage model person =
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
                     [ span [ class "section-label" ] [ text "Reminders" ] ]
-                , Html.form [ class "inline-form", onSubmit (SubmitReminder (Just person.lookupKey)) ]
+                , Html.form [ class "reminder-form", onSubmit (SubmitReminder person.lookupKey) ]
                     [ input
                         [ type_ "text"
                         , class "input"
@@ -1816,13 +1805,29 @@ viewPersonPage model person =
                         , onInput SetReminderTitle
                         ]
                         []
-                    , button [ type_ "submit", class "btn-secondary" ] [ text "Add" ]
+                    , div [ class "inline-form" ]
+                        [ input
+                            [ type_ "date"
+                            , class "input reminder-date"
+                            , value (reminderDueDraft model)
+                            , Html.Attributes.min (todayIso model)
+                            , required True
+                            , onInput SetReminderDue
+                            ]
+                            []
+                        , button
+                            [ type_ "submit"
+                            , class "btn-secondary"
+                            , disabled (String.isEmpty (String.trim model.reminderTitle) || String.isEmpty (reminderDueDraft model))
+                            ]
+                            [ text "Add" ]
+                        ]
                     ]
                 , if List.isEmpty personReminders then
                     text ""
 
                   else
-                    div [ class "card-list" ] (List.map viewReminderRow personReminders)
+                    div [ class "card-list" ] (List.map (viewReminderRow model False) personReminders)
                 ]
             , div [ class "section" ]
                 [ div [ class "section-header" ]
@@ -2753,9 +2758,21 @@ monthShort month =
 -- REMINDERS
 
 
-viewReminderRow : Reminder -> Html Msg
-viewReminderRow r =
-    div [ class "card reminder-row" ]
+viewReminderRow : Model -> Bool -> Reminder -> Html Msg
+viewReminderRow model linkToPerson r =
+    let
+        ( dueText, dueClass ) =
+            reminderDueLabel model r
+
+        open =
+            case ( linkToPerson, r.lookupKey ) of
+                ( True, Just key ) ->
+                    [ class "card card-interactive reminder-row", onClick (OpenPerson key) ]
+
+                _ ->
+                    [ class "card reminder-row" ]
+    in
+    div open
         [ button
             [ class
                 (if r.completed then
@@ -2764,7 +2781,14 @@ viewReminderRow r =
                  else
                     "check-circle"
                 )
-            , onClick (ToggleReminder r.id)
+            , Html.Events.stopPropagationOn "click" (Decode.succeed ( ToggleReminder r.id, True ))
+            , title
+                (if r.completed then
+                    "Mark not done"
+
+                 else
+                    "Mark done"
+                )
             ]
             [ text
                 (if r.completed then
@@ -2785,18 +2809,160 @@ viewReminderRow r =
                     )
                 ]
                 [ text r.title ]
-            , if not (String.isEmpty r.personName) || not (String.isEmpty r.dueAt) then
-                div [ class "reminder-sub" ]
-                    [ text
-                        (String.join " · "
-                            (List.filter (not << String.isEmpty) [ r.personName, r.dueAt ])
-                        )
-                    ]
+            , div [ class "reminder-sub" ]
+                [ if linkToPerson && not (String.isEmpty r.personName) then
+                    text (r.personName ++ " · ")
 
-              else
-                text ""
+                  else
+                    text ""
+                , span [ class dueClass ] [ text dueText ]
+                ]
             ]
         ]
+
+
+{-| Dated reminders first, soonest first; undated ones (from before dates were required) last.
+-}
+reminderOrder : Reminder -> ( Int, String )
+reminderOrder r =
+    if isIsoDate r.dueAt then
+        ( 0, r.dueAt )
+
+    else
+        ( 1, "" )
+
+
+boolOrder : Bool -> Int
+boolOrder b =
+    if b then
+        1
+
+    else
+        0
+
+
+reminderDueLabel : Model -> Reminder -> ( String, String )
+reminderDueLabel model r =
+    let
+        today =
+            todayIso model
+    in
+    if not (isIsoDate r.dueAt) then
+        ( "No date", "reminder-due" )
+
+    else if r.completed then
+        ( shortDate r.dueAt, "reminder-due" )
+
+    else if r.dueAt < today then
+        ( "Overdue · " ++ shortDate r.dueAt, "reminder-due overdue" )
+
+    else if r.dueAt == today then
+        ( "Today", "reminder-due today" )
+
+    else if r.dueAt == isoDate (localDay model.nowLocal + 1) then
+        ( "Tomorrow", "reminder-due" )
+
+    else
+        ( shortDate r.dueAt, "reminder-due" )
+
+
+{-| The date in the reminder form: what was picked, else tomorrow.
+-}
+reminderDueDraft : Model -> String
+reminderDueDraft model =
+    if String.isEmpty (String.trim model.reminderDue) then
+        isoDate (localDay model.nowLocal + 1)
+
+    else
+        String.trim model.reminderDue
+
+
+todayIso : Model -> String
+todayIso model =
+    isoDate (localDay model.nowLocal)
+
+
+isIsoDate : String -> Bool
+isIsoDate s =
+    case String.split "-" s |> List.map String.toInt of
+        [ Just y, Just m, Just d ] ->
+            String.length s == 10 && y > 0 && m >= 1 && m <= 12 && d >= 1 && d <= 31
+
+        _ ->
+            False
+
+
+{-| `YYYY-MM-DD` for a count of days since 1970-01-01 (Howard Hinnant's civil_from_days).
+-}
+isoDate : Int -> String
+isoDate days =
+    let
+        z =
+            days + 719468
+
+        era =
+            (if z >= 0 then
+                z
+
+             else
+                z - 146096
+            )
+                // 146097
+
+        doe =
+            z - era * 146097
+
+        yoe =
+            (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+
+        doy =
+            doe - (365 * yoe + yoe // 4 - yoe // 100)
+
+        mp =
+            (5 * doy + 2) // 153
+
+        d =
+            doy - (153 * mp + 2) // 5 + 1
+
+        m =
+            if mp < 10 then
+                mp + 3
+
+            else
+                mp - 9
+
+        y =
+            yoe
+                + era
+                * 400
+                + (if m <= 2 then
+                    1
+
+                   else
+                    0
+                  )
+
+        pad n =
+            String.padLeft 2 '0' (String.fromInt n)
+    in
+    String.fromInt y ++ "-" ++ pad m ++ "-" ++ pad d
+
+
+{-| "8 Dec" for "2026-12-08".
+-}
+shortDate : String -> String
+shortDate iso =
+    case String.split "-" iso |> List.map String.toInt of
+        [ Just _, Just m, Just d ] ->
+            String.fromInt d
+                ++ " "
+                ++ (List.drop (m - 1) [ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" ]
+                        |> List.head
+                        |> Maybe.withDefault ""
+                   )
+
+        _ ->
+            iso
 
 
 viewDock : Model -> Html Msg

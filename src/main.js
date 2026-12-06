@@ -91,10 +91,45 @@ const app = Elm.Main.init({
   },
 });
 
+// The to-do notification (Agenda.kt): every open check-in and dated reminder with the
+// moment it falls due; Android shows the due ones and wakes itself for the rest.
+// A check-in falls due at local midnight once its cadence has passed in calendar days,
+// like isCheckinDue in Main.elm; a reminder at the start of its day.
+let lastAgenda = null;
+function syncAgenda(snap) {
+  const items = [];
+  for (const person of snap.people) {
+    const cadence = person.checkin_days;
+    if (!cadence || cadence <= 0) continue;
+    let dueAt = 0;
+    if (person.last_touch_at != null) {
+      const day = new Date(person.last_touch_at);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() + cadence);
+      dueAt = day.getTime();
+    }
+    items.push({ kind: "checkin", title: `Check in with ${person.display_name}`, dueAt });
+  }
+  for (const reminder of snap.reminders) {
+    const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(reminder.due_at || "");
+    if (reminder.completed || !date) continue;
+    const dueAt = new Date(+date[1], +date[2] - 1, +date[3]).getTime();
+    const title = reminder.person_name ? `${reminder.person_name}: ${reminder.title}` : reminder.title;
+    items.push({ kind: "reminder", title, dueAt });
+  }
+  const json = JSON.stringify(items);
+  if (json === lastAgenda) return;
+  lastAgenda = json;
+  invoke("set_agenda", { items }).catch(() => {
+    lastAgenda = null;
+  });
+}
+
 async function callSnapshot(cmd, payload = {}) {
   try {
     const snap = await invoke(cmd, payload);
     app.ports.onSnapshot.send(localizeSnapshot(snap));
+    syncAgenda(snap);
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }

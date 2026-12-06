@@ -36,6 +36,11 @@ private const val ALIAS_NOTIFICATIONS = "notifications"
 private const val ALIAS_PHONE_STATE = "phoneState"
 
 @InvokeArg
+class AgendaArgs {
+    var itemsJson: String = "[]"
+}
+
+@InvokeArg
 class ShareImageArgs {
     lateinit var pngBase64: String
     var fileName: String = "relay.png"
@@ -372,6 +377,18 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun takeLaunchRequest(invoke: Invoke) {
         invoke.resolve(JSObject().put("request", RelayEvents.takeLaunch()))
+    }
+
+    /** Replaces the open check-ins and reminders behind the to-do notification. */
+    @Command
+    fun setAgenda(invoke: Invoke) {
+        val args = invoke.parseArgs(AgendaArgs::class.java)
+        try {
+            Agenda.set(activity, args.itemsJson)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Could not update the to-do notification: ${e.message}")
+        }
     }
 
     /** Matches the status and navigation bars to the app theme: icon contrast and background. */

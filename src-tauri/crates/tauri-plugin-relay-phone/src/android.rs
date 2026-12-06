@@ -141,6 +141,14 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    /// Replaces the open items behind the to-do notification (a JSON array).
+    pub async fn set_agenda(&self, items_json: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("setAgenda", json!({ "itemsJson": items_json }))
+            .await?;
+        Ok(())
+    }
+
     pub async fn share_image(&self, png_base64: &str, file_name: &str, text: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
             .call(

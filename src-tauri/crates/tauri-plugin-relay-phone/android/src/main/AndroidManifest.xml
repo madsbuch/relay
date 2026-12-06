@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Brings the to-do notification back after a restart. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>
         <!-- Lets the share sheet read images Relay shares (the Signal link code). -->
@@ -83,5 +85,17 @@
         <receiver
             android:name="dk.madsbuch.relay.phone.SmsStatusReceiver"
             android:exported="false" />
+
+        <!-- The to-do notification: refreshed when items fall due, after a restart or an update. -->
+        <receiver
+            android:name="dk.madsbuch.relay.phone.AgendaReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

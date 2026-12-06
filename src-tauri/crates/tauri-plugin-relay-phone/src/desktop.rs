@@ -297,6 +297,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn set_agenda(&self, _items_json: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn share_image(&self, _png_base64: &str, _file_name: &str, _text: &str) -> crate::Result<()> {
         Ok(())
     }

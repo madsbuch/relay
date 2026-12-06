@@ -26,6 +26,17 @@ conversation from the first SIM (Relay asks to read the phone state to list them
 When Relay isn't the default SMS app, Android won't let it mark texts read, so Relay
 keeps its own read marks (`sms_read_marks`).
 
+## Reminders and the to-do notification
+
+A reminder belongs to a person and has a due date; add one on the person's page. Monitor
+lists the open ones, soonest first.
+
+Due check-ins and reminders due today or earlier sit in one silent, ongoing notification
+("To do") until they're done. Relay hands Android every open item with the time it falls
+due (`syncAgenda` in `src/main.js`); `Agenda.kt` shows the due ones and wakes itself when the
+next one falls due, at midnight and after a restart, without Relay running. Android 14+
+lets ongoing notifications be swiped away; Relay puts it back.
+
 ## Signal
 
 Relay links to Signal as a secondary device of your phone, like Signal Desktop

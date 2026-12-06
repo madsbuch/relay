@@ -790,6 +790,27 @@ select {
   margin-top: 2px;
 }
 
+.reminder-due.today {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.reminder-due.overdue {
+  color: #c8742a;
+  font-weight: 600;
+}
+
+.reminder-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-date {
+  min-width: 0;
+  color-scheme: inherit;
+}
+
 /* Unified Timeline */
 .timeline {
   display: flex;

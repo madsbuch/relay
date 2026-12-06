@@ -505,15 +505,45 @@ pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput)
     if title.is_empty() {
         return Err("Reminder text cannot be empty.".into());
     }
+    // Every reminder is about someone, and falls due on a day.
+    let lookup_key = input
+        .lookup_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("A reminder needs a person.")?;
+    let known: i64 = people::table
+        .filter(people::lookup_key.eq(lookup_key))
+        .count()
+        .get_result(conn)
+        .map_err(err)?;
+    if known == 0 {
+        return Err("That person isn't in Relay.".into());
+    }
+    let due_at = input.due_at.trim();
+    if !is_iso_date(due_at) {
+        return Err("A reminder needs a due date.".into());
+    }
     diesel::insert_into(reminders::table)
         .values(NewReminderRow {
-            lookup_key: input.lookup_key.as_deref().filter(|s| !s.trim().is_empty()),
+            lookup_key: Some(lookup_key),
             title,
-            due_at: input.due_at.trim(),
+            due_at,
         })
         .execute(conn)
         .map_err(err)?;
     Ok(())
+}
+
+/// A calendar date as `YYYY-MM-DD` (what a date input gives).
+fn is_iso_date(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    let num = |p: &str, len: usize| p.len() == len && p.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() != 3 || !num(parts[0], 4) || !num(parts[1], 2) || !num(parts[2], 2) {
+        return false;
+    }
+    let (month, day): (u32, u32) = (parts[1].parse().unwrap_or(0), parts[2].parse().unwrap_or(0));
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 pub fn toggle_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
@@ -566,10 +596,27 @@ mod tests {
             &CreateReminderInput {
                 lookup_key: Some("k1".into()),
                 title: "Send prototype link".into(),
-                due_at: "Friday".into(),
+                due_at: "2026-12-11".into(),
             },
         )
         .expect("create reminder");
+        for (key, due, why) in [
+            (None, "2026-12-11", "no person"),
+            (Some("nobody"), "2026-12-11", "unknown person"),
+            (Some("k1"), "", "no date"),
+            (Some("k1"), "Friday", "not a date"),
+            (Some("k1"), "2026-13-01", "no such month"),
+        ] {
+            let made = create_reminder(
+                &mut conn,
+                &CreateReminderInput {
+                    lookup_key: key.map(Into::into),
+                    title: "Milk".into(),
+                    due_at: due.into(),
+                },
+            );
+            assert!(made.is_err(), "accepted a reminder with {why}");
+        }
 
         let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("load");
         assert_eq!(snap.people.len(), 1);
