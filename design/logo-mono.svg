@@ -1,11 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <g transform="translate(256 256) scale(0.58) translate(-256 -256)">
-  <g transform="translate(-8 -12)">
-    <!-- R: stem and bowl -->
-    <path d="M 176 384 V 136 h 92 a 74 74 0 0 1 0 148 h -92" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
-    <!-- Its leg sweeps out to a node: a message passed on -->
-    <path d="M 262 284 C 300 300 322 340 344 368" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round"/>
-    <circle cx="352" cy="378" r="34" fill="#FFFFFF"/>
-  </g>
+  <defs>
+    <mask id="r" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#fff"/>
+      <!-- The R, cut out of the bubble -->
+      <path d="M 214 330 V 170 h 54 a 46 46 0 0 1 0 92 h -54 M 262 262 L 304 330" fill="none" stroke="#000" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <g transform="translate(256 256) scale(0.62) translate(-256 -256)">
+    <path d="M 256 100 C 352 100 420 162 420 246 C 420 330 352 392 256 392 C 232 392 210 388 190 381 L 118 412 L 136 346 C 108 320 92 286 92 246 C 92 162 160 100 256 100 Z" fill="#FFFFFF" mask="url(#r)"/>
   </g>
 </svg>
