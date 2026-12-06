@@ -773,6 +773,113 @@ select {
   color: var(--text);
 }
 
+.bubble-wrap.clickable {
+  cursor: pointer;
+}
+
+/* In-app SMS thread reader */
+.thread-topbar {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.thread-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.avatar-sm {
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+}
+
+.thread-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 14px;
+  display: flex;
+  /* Newest message is first in the DOM: opens at the bottom and stays put when older pages load. */
+  flex-direction: column-reverse;
+  gap: 3px;
+}
+
+.thread-msg .bubble {
+  max-width: 80%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.thread-msg.group-end {
+  margin-bottom: 10px;
+}
+
+.thread-msg.failed .bubble {
+  border-color: var(--danger-border);
+}
+
+.thread-msg.failed .bubble-meta {
+  color: var(--danger);
+}
+
+.thread-day {
+  align-self: center;
+  margin: 10px 0 8px;
+  padding: 3px 10px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: var(--bg-pill-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.thread-start,
+.thread-empty {
+  align-self: center;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 14px 0 6px;
+}
+
+.thread-empty {
+  margin: auto 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.thread-older {
+  align-self: center;
+  margin: 6px 0 10px;
+}
+
+.thread-footer {
+  padding: 10px 14px calc(var(--safe-bottom) + 10px);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.thread-reply {
+  width: 100%;
+  padding: 11px 14px;
+  font-size: 13px;
+}
+
+.thread-reply:disabled {
+  opacity: 0.4;
+}
+
 /* Floating Bottom Dock (Phlo OS style) */
 .dock {
   position: fixed;

@@ -78,6 +78,15 @@ app.ports.loadTimeline.subscribe(async (lookupKey) => {
   }
 });
 
+app.ports.loadSmsThread.subscribe(async ({ lookupKey, before }) => {
+  try {
+    const thread = await invoke("get_sms_thread", { lookupKey, before });
+    app.ports.onSmsThread.send(thread);
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
+});
+
 app.ports.toggleStar.subscribe((lookupKey) => {
   callSnapshot("toggle_star", { lookupKey });
 });

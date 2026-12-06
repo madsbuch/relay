@@ -31,6 +31,13 @@ class PersonHistoryArgs {
 }
 
 @InvokeArg
+class SmsThreadArgs {
+    var phones: List<String> = listOf()
+    var before: Long? = null
+    var limit: Int = 150
+}
+
+@InvokeArg
 class OpenContactArgs {
     lateinit var lookupKey: String
 }
@@ -150,6 +157,24 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("events", events))
             } catch (e: Exception) {
                 invoke.reject("Failed to read person history: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun smsThread(invoke: Invoke) {
+        val args = invoke.parseArgs(SmsThreadArgs::class.java)
+        if (!hasPerm(ALIAS_SMS) || args.phones.isEmpty()) {
+            invoke.resolve(JSObject().put("messages", JSArray()).put("hasMore", false))
+            return
+        }
+        val resolver = activity.contentResolver
+        val limit = args.limit.coerceIn(1, 500)
+        background.execute {
+            try {
+                invoke.resolve(Channels.smsThread(resolver, args.phones, args.before, limit))
+            } catch (e: Exception) {
+                invoke.reject("Failed to read SMS thread: ${e.message}")
             }
         }
     }

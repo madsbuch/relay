@@ -113,6 +113,71 @@ internal object Channels {
         return result
     }
 
+    /**
+     * Reads the full SMS conversation with a person (across all their numbers), oldest first.
+     * Pages backwards in time: pass the `at` of the oldest message already shown as [before].
+     */
+    fun smsThread(
+        resolver: ContentResolver,
+        phones: List<String>,
+        before: Long?,
+        limit: Int,
+    ): JSObject {
+        val messages = ArrayList<JSObject>()
+        var hasMore = false
+
+        numberSelection(Sms.ADDRESS, phones)?.let { (numberWhere, numberArgs) ->
+            val where = StringBuilder("(").append(numberWhere).append(")")
+            val args = numberArgs.toMutableList()
+            where.append(" AND ${Sms.TYPE} != ?")
+            args.add(Sms.MESSAGE_TYPE_DRAFT.toString())
+            if (before != null && before > 0) {
+                where.append(" AND ${Sms.DATE} < ?")
+                args.add(before.toString())
+            }
+
+            resolver.query(
+                Sms.CONTENT_URI,
+                arrayOf(Sms._ID, Sms.ADDRESS, Sms.DATE, Sms.TYPE, Sms.BODY, Sms.READ),
+                where.toString(),
+                args.toTypedArray(),
+                "${Sms.DATE} DESC",
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val address = cursor.getString(1)
+                    if (!sameNumber(address, phones)) continue
+                    if (messages.size >= limit) {
+                        hasMore = true
+                        break
+                    }
+                    val (direction, status) = when (cursor.getInt(3)) {
+                        Sms.MESSAGE_TYPE_INBOX -> "incoming" to "received"
+                        Sms.MESSAGE_TYPE_SENT -> "outgoing" to "sent"
+                        Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> "outgoing" to "sending"
+                        Sms.MESSAGE_TYPE_FAILED -> "outgoing" to "failed"
+                        else -> continue
+                    }
+                    messages.add(
+                        JSObject()
+                            .put("id", cursor.getLong(0))
+                            .put("address", address ?: "")
+                            .put("direction", direction)
+                            .put("status", status)
+                            .put("at", cursor.getLong(2))
+                            .put("body", cursor.getString(4) ?: "")
+                            .put("read", cursor.getInt(5) != 0),
+                    )
+                }
+            }
+        }
+
+        val result = JSArray()
+        for (msg in messages.asReversed()) {
+            result.put(msg)
+        }
+        return JSObject().put("messages", result).put("hasMore", hasMore)
+    }
+
     fun latestTouches(
         resolver: ContentResolver,
         includeSms: Boolean,

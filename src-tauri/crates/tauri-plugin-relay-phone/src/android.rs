@@ -54,6 +54,19 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(resp.events)
     }
 
+    pub async fn sms_thread(
+        &self,
+        phones: Vec<String>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> crate::Result<SmsThread> {
+        self.call(
+            "smsThread",
+            json!({ "phones": phones, "before": before, "limit": limit }),
+        )
+        .await
+    }
+
     pub async fn open_contact(&self, lookup_key: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
             .call("openContact", json!({ "lookupKey": lookup_key }))

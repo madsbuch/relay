@@ -8,7 +8,13 @@ use diesel::sqlite::SqliteConnection;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_relay_phone::RelayPhoneExt;
 
-use crate::models::{AppSnapshotDto, CreateReminderInput, LogTouchpointInput, TimelineEventDto};
+use crate::models::{
+    AppSnapshotDto, CreateReminderInput, LogTouchpointInput, SmsMessageDto, SmsThreadDto,
+    TimelineEventDto,
+};
+
+/// How many SMS messages the in-app thread reader loads per page.
+const SMS_THREAD_PAGE: u32 = 150;
 
 struct AppState {
     conn: Mutex<SqliteConnection>,
@@ -85,6 +91,42 @@ async fn get_person_timeline(
         .map_err(|e| e.to_string())?;
     let mut conn = lock_db(&state)?;
     db::load_merged_timeline(&mut conn, &lookup_key, phone_events)
+}
+
+#[tauri::command]
+async fn get_sms_thread(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    before: Option<i64>,
+) -> Result<SmsThreadDto, String> {
+    let phones = {
+        let mut conn = lock_db(&state)?;
+        db::phones_for_person(&mut conn, &lookup_key)?
+    };
+    let thread = app
+        .relay_phone()
+        .sms_thread(phones, before, SMS_THREAD_PAGE)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(SmsThreadDto {
+        lookup_key,
+        before,
+        messages: thread
+            .messages
+            .into_iter()
+            .map(|m| SmsMessageDto {
+                id: m.id,
+                address: m.address,
+                direction: m.direction,
+                status: m.status,
+                at: m.at,
+                body: m.body,
+                read: m.read,
+            })
+            .collect(),
+        has_more: thread.has_more,
+    })
 }
 
 #[tauri::command]
@@ -263,6 +305,7 @@ pub fn run() {
             sync_and_load,
             request_permission,
             get_person_timeline,
+            get_sms_thread,
             toggle_star,
             set_checkin,
             save_note,

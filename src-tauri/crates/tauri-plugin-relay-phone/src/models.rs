@@ -58,3 +58,26 @@ pub struct ChannelEvent {
 pub struct HistoryResponse {
     pub events: Vec<ChannelEvent>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsMessage {
+    pub id: i64,
+    pub address: String,
+    /// "incoming" | "outgoing"
+    pub direction: String,
+    /// "received" | "sent" | "sending" | "failed"
+    pub status: String,
+    pub at: i64,
+    pub body: String,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsThread {
+    /// Oldest first.
+    pub messages: Vec<SmsMessage>,
+    /// True when older messages exist before the first one returned.
+    pub has_more: bool,
+}

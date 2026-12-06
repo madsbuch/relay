@@ -160,6 +160,27 @@ pub struct TimelineEventDto {
     pub duration_seconds: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SmsMessageDto {
+    pub id: i64,
+    pub address: String,
+    pub direction: String,
+    pub status: String,
+    pub at: i64,
+    pub body: String,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SmsThreadDto {
+    pub lookup_key: String,
+    /// Echoes the paging cursor so the UI knows whether to replace or prepend.
+    pub before: Option<i64>,
+    /// Oldest first.
+    pub messages: Vec<SmsMessageDto>,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LogTouchpointInput {
     pub lookup_key: String,

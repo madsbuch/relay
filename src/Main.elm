@@ -4,9 +4,13 @@ import Browser
 import Html exposing (..)
 import Html.Attributes exposing (..)
 import Html.Events exposing (onClick, onInput, onSubmit)
+import Html.Keyed as Keyed
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
 import Ports
+import Set
+import Task
+import Time
 
 
 main : Program Flags Model Msg
@@ -96,9 +100,41 @@ type alias TimelineEvent =
     }
 
 
+type alias SmsMessage =
+    { id : Int
+    , address : String
+    , direction : String
+    , status : String
+    , at : Int
+    , body : String
+    , read : Bool
+    }
+
+
+{-| The in-app SMS reader for one person. Messages are kept oldest first.
+-}
+type alias SmsThread =
+    { lookupKey : String
+    , messages : List SmsMessage
+    , hasMore : Bool
+    , loading : Bool
+    , loadingOlder : Bool
+    }
+
+
+type alias SmsThreadPage =
+    { lookupKey : String
+    , before : Maybe Int
+    , messages : List SmsMessage
+    , hasMore : Bool
+    }
+
+
 type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
+    , smsThread : Maybe SmsThread
+    , zone : Time.Zone
     , peopleFilter : PeopleFilter
     , search : String
     , themePref : String
@@ -133,6 +169,8 @@ init : Flags -> ( Model, Cmd Msg )
 init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
+      , smsThread = Nothing
+      , zone = Time.utc
       , peopleFilter = FilterAll
       , search = ""
       , themePref = flags.themePref
@@ -152,7 +190,10 @@ init flags =
       , reminderTitle = ""
       , reminderDue = ""
       }
-    , Ports.syncAndLoad ()
+    , Cmd.batch
+        [ Ports.syncAndLoad ()
+        , Task.perform GotZone Time.here
+        ]
     )
 
 
@@ -227,6 +268,27 @@ timelinePayloadDecoder =
         (Decode.field "events" (Decode.list timelineEventDecoder))
 
 
+smsMessageDecoder : Decoder SmsMessage
+smsMessageDecoder =
+    Decode.map7 SmsMessage
+        (Decode.field "id" Decode.int)
+        (Decode.field "address" Decode.string)
+        (Decode.field "direction" Decode.string)
+        (Decode.field "status" Decode.string)
+        (Decode.field "at" Decode.int)
+        (Decode.field "body" Decode.string)
+        (Decode.field "read" Decode.bool)
+
+
+smsThreadPageDecoder : Decoder SmsThreadPage
+smsThreadPageDecoder =
+    Decode.map4 SmsThreadPage
+        (Decode.field "lookup_key" Decode.string)
+        (Decode.field "before" (Decode.nullable Decode.int))
+        (Decode.field "messages" (Decode.list smsMessageDecoder))
+        (Decode.field "has_more" Decode.bool)
+
+
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
 andMap =
     Decode.map2 (|>)
@@ -269,13 +331,19 @@ type Msg
     | OpenNativeSms String
     | OpenNativeDialer String
     | OpenNativeEmail String
+    | OpenSmsThread String
+    | CloseSmsThread
+    | LoadOlderSms
+    | ReceivedSmsThread Encode.Value
+    | GotZone Time.Zone
+    | GotNow Time.Posix
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | tab = tab, selectedPersonKey = Nothing }, Cmd.none )
+            ( { model | tab = tab, selectedPersonKey = Nothing, smsThread = Nothing }, Cmd.none )
 
         SetPeopleFilter f ->
             ( { model | peopleFilter = f }, Cmd.none )
@@ -306,7 +374,7 @@ update msg model =
             )
 
         ClosePerson ->
-            ( { model | selectedPersonKey = Nothing, timeline = [], timelineLoading = False }, Cmd.none )
+            ( { model | selectedPersonKey = Nothing, smsThread = Nothing, timeline = [], timelineLoading = False }, Cmd.none )
 
         ToggleSettings ->
             ( { model | showSettings = not model.showSettings }, Cmd.none )
@@ -345,6 +413,17 @@ update msg model =
 
                                 Nothing ->
                                     Cmd.none
+
+                        reloadThreadCmd =
+                            case model.smsThread of
+                                Just thread ->
+                                    Cmd.batch
+                                        [ requestSmsThread thread.lookupKey Nothing
+                                        , Task.perform GotNow Time.now
+                                        ]
+
+                                Nothing ->
+                                    Cmd.none
                     in
                     ( { model
                         | snapshot = snap
@@ -352,7 +431,7 @@ update msg model =
                         , error = Nothing
                         , noteDraft = updatedNote
                       }
-                    , reloadTimelineCmd
+                    , Cmd.batch [ reloadTimelineCmd, reloadThreadCmd ]
                     )
 
                 Err err ->
@@ -371,7 +450,14 @@ update msg model =
                     ( { model | timelineLoading = False, error = Just (Decode.errorToString err) }, Cmd.none )
 
         ReceivedError err ->
-            ( { model | loading = False, timelineLoading = False, error = Just err }, Cmd.none )
+            ( { model
+                | loading = False
+                , timelineLoading = False
+                , smsThread = Maybe.map (\t -> { t | loading = False, loadingOlder = False }) model.smsThread
+                , error = Just err
+              }
+            , Cmd.none
+            )
 
         DismissError ->
             ( { model | error = Nothing }, Cmd.none )
@@ -519,6 +605,74 @@ update msg model =
         OpenNativeDialer phone ->
             ( model, Ports.openDialer phone )
 
+        OpenSmsThread key ->
+            ( { model
+                | selectedPersonKey = Just key
+                , smsThread =
+                    Just
+                        { lookupKey = key
+                        , messages = []
+                        , hasMore = False
+                        , loading = True
+                        , loadingOlder = False
+                        }
+              }
+            , Cmd.batch
+                [ requestSmsThread key Nothing
+                , Task.perform GotNow Time.now
+                ]
+            )
+
+        CloseSmsThread ->
+            ( { model | smsThread = Nothing }, Cmd.none )
+
+        LoadOlderSms ->
+            case model.smsThread of
+                Just thread ->
+                    case List.head thread.messages of
+                        Just oldest ->
+                            if thread.hasMore && not thread.loadingOlder then
+                                ( { model | smsThread = Just { thread | loadingOlder = True } }
+                                , requestSmsThread thread.lookupKey (Just oldest.at)
+                                )
+
+                            else
+                                ( model, Cmd.none )
+
+                        Nothing ->
+                            ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        ReceivedSmsThread value ->
+            case Decode.decodeValue smsThreadPageDecoder value of
+                Ok page ->
+                    case model.smsThread of
+                        Just thread ->
+                            if thread.lookupKey == page.lookupKey then
+                                ( { model | smsThread = Just (mergeSmsPage page thread) }, Cmd.none )
+
+                            else
+                                ( model, Cmd.none )
+
+                        Nothing ->
+                            ( model, Cmd.none )
+
+                Err err ->
+                    ( { model
+                        | smsThread = Maybe.map (\t -> { t | loading = False, loadingOlder = False }) model.smsThread
+                        , error = Just (Decode.errorToString err)
+                      }
+                    , Cmd.none
+                    )
+
+        GotZone zone ->
+            ( { model | zone = zone }, Cmd.none )
+
+        GotNow posix ->
+            ( { model | nowMs = Time.posixToMillis posix }, Cmd.none )
+
         OpenNativeEmail email ->
             ( model, Ports.openEmail email )
 
@@ -532,6 +686,7 @@ subscriptions _ =
     Sub.batch
         [ Ports.onSnapshot ReceivedSnapshot
         , Ports.onTimeline ReceivedTimeline
+        , Ports.onSmsThread ReceivedSmsThread
         , Ports.onError ReceivedError
         ]
 
@@ -545,7 +700,12 @@ view model =
     div [ class "shell" ]
         [ case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
             Just person ->
-                viewPersonPage model person
+                case model.smsThread of
+                    Just thread ->
+                        viewSmsThread model person thread
+
+                    Nothing ->
+                        viewPersonPage model person
 
             Nothing ->
                 viewMainShell model
@@ -936,7 +1096,7 @@ viewPersonPage model person =
                 [ button
                     [ class "action-tile"
                     , disabled (primaryPhone == Nothing)
-                    , onClick (OpenNativeSms (Maybe.withDefault "" primaryPhone))
+                    , onClick (OpenSmsThread person.lookupKey)
                     ]
                     [ span [ class "action-tile-icon" ] [ text "💬" ]
                     , span [] [ text "Text" ]
@@ -1081,14 +1241,14 @@ viewPersonPage model person =
                         [ p [] [ text "No texts, calls, or logged check-ins with this person yet." ] ]
 
                   else
-                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowMs) model.timeline)
+                    div [ class "timeline" ] (List.map (viewTimelineEvent model.nowMs person.lookupKey) model.timeline)
                 ]
             ]
         ]
 
 
-viewTimelineEvent : Int -> TimelineEvent -> Html Msg
-viewTimelineEvent nowMs ev =
+viewTimelineEvent : Int -> String -> TimelineEvent -> Html Msg
+viewTimelineEvent nowMs lookupKey ev =
     let
         ageLabel =
             formatRelativeMs nowMs ev.at
@@ -1097,11 +1257,13 @@ viewTimelineEvent nowMs ev =
         div
             [ class
                 (if ev.direction == "outgoing" then
-                    "bubble-wrap outgoing"
+                    "bubble-wrap outgoing clickable"
 
                  else
-                    "bubble-wrap incoming"
+                    "bubble-wrap incoming clickable"
                 )
+            , onClick (OpenSmsThread lookupKey)
+            , title "Open conversation"
             ]
             [ div [ class "bubble" ] [ text ev.body ]
             , span [ class "bubble-meta mono" ] [ text ("SMS · " ++ ageLabel) ]
@@ -1122,6 +1284,452 @@ viewTimelineEvent nowMs ev =
                 , span [ class "bubble-meta mono" ] [ text (String.toUpper ev.kind ++ " · " ++ ageLabel) ]
                 ]
             ]
+
+
+
+-- SMS THREAD READER
+
+
+requestSmsThread : String -> Maybe Int -> Cmd msg
+requestSmsThread key before =
+    Ports.loadSmsThread
+        (Encode.object
+            [ ( "lookupKey", Encode.string key )
+            , ( "before"
+              , case before of
+                    Just at ->
+                        Encode.int at
+
+                    Nothing ->
+                        Encode.null
+              )
+            ]
+        )
+
+
+{-| Folds a page from the backend into the open thread. A page with a `before`
+cursor is an older page and is prepended; a page without one is the newest page
+(first open or a refresh) and replaces the recent messages while keeping any
+older pages that were already loaded.
+-}
+mergeSmsPage : SmsThreadPage -> SmsThread -> SmsThread
+mergeSmsPage page thread =
+    case page.before of
+        Just _ ->
+            let
+                known =
+                    Set.fromList (List.map .id thread.messages)
+
+                older =
+                    List.filter (\m -> not (Set.member m.id known)) page.messages
+            in
+            { thread
+                | messages = older ++ thread.messages
+                , hasMore = page.hasMore
+                , loadingOlder = False
+                , loading = False
+            }
+
+        Nothing ->
+            case List.head page.messages of
+                Just firstNew ->
+                    let
+                        keptOlder =
+                            List.filter (\m -> m.at < firstNew.at) thread.messages
+                    in
+                    { thread
+                        | messages = keptOlder ++ page.messages
+                        , hasMore =
+                            if List.isEmpty keptOlder then
+                                page.hasMore
+
+                            else
+                                thread.hasMore
+                        , loading = False
+                    }
+
+                Nothing ->
+                    { thread | messages = [], hasMore = False, loading = False }
+
+
+viewSmsThread : Model -> Person -> SmsThread -> Html Msg
+viewSmsThread model person thread =
+    let
+        primaryPhone =
+            List.head person.phones
+
+        multiNumber =
+            (thread.messages |> List.map .address |> Set.fromList |> Set.size) > 1
+    in
+    div [ class "shell" ]
+        [ header [ class "topbar thread-topbar" ]
+            [ div [ class "topbar-row" ]
+                [ button [ class "btn-secondary", onClick CloseSmsThread ] [ text "← Back" ]
+                , div [ class "thread-title" ]
+                    [ span [ class "avatar avatar-sm" ] [ text (initials person.displayName) ]
+                    , div [ class "person-info" ]
+                        [ div [ class "person-name" ] [ text person.displayName ]
+                        , div [ class "person-sub mono" ] [ text (String.join " · " person.phones) ]
+                        ]
+                    ]
+                , case primaryPhone of
+                    Just phone ->
+                        button [ class "icon-btn", onClick (OpenNativeDialer phone), title "Call" ] [ text "☎" ]
+
+                    Nothing ->
+                        text ""
+                ]
+            ]
+        , viewError model.error
+        , if not model.snapshot.permissions.sms then
+            main_ [ class "scroll-body" ]
+                [ div [ class "banner-warn" ]
+                    [ div []
+                        [ p [ class "banner-warn-title" ] [ text "Connect text messages" ]
+                        , p [ class "banner-warn-sub" ] [ text "Allow SMS access to read your conversations right here in Relay." ]
+                        ]
+                    , button [ class "btn-primary", onClick (RequestPermission "sms") ] [ text "Allow" ]
+                    ]
+                ]
+
+          else
+            Keyed.node "main"
+                [ class "thread-scroll", id "sms-thread-scroll" ]
+                (viewThreadItems model person thread multiNumber)
+        , footer [ class "thread-footer" ]
+            [ button
+                [ class "btn-secondary thread-reply"
+                , disabled (primaryPhone == Nothing)
+                , onClick (OpenNativeSms (Maybe.withDefault "" primaryPhone))
+                ]
+                [ text "Reply in Messages ↗" ]
+            ]
+        ]
+
+
+{-| Items for the thread, newest first: the scroll container uses
+`flex-direction: column-reverse`, so it opens pinned to the latest message and
+keeps its position when older pages are prepended.
+-}
+viewThreadItems : Model -> Person -> SmsThread -> Bool -> List ( String, Html Msg )
+viewThreadItems model person thread multiNumber =
+    if List.isEmpty thread.messages then
+        [ ( "empty"
+          , div [ class "thread-empty" ]
+                [ text
+                    (if thread.loading then
+                        "Loading messages…"
+
+                     else
+                        "No text messages with " ++ person.displayName ++ " yet."
+                    )
+                ]
+          )
+        ]
+
+    else
+        threadBody model.zone model.nowMs multiNumber thread.messages
+            ++ [ if thread.hasMore then
+                    ( "older"
+                    , button
+                        [ class "btn-secondary thread-older"
+                        , disabled thread.loadingOlder
+                        , onClick LoadOlderSms
+                        ]
+                        [ text
+                            (if thread.loadingOlder then
+                                "Loading…"
+
+                             else
+                                "Load earlier messages"
+                            )
+                        ]
+                    )
+
+                 else
+                    ( "start", div [ class "thread-start" ] [ text "Beginning of conversation" ] )
+               ]
+
+
+{-| Takes messages oldest first and returns keyed bubbles and day separators
+newest first.
+-}
+threadBody : Time.Zone -> Int -> Bool -> List SmsMessage -> List ( String, Html Msg )
+threadBody zone nowMs multiNumber messages =
+    let
+        groupGapMs =
+            5 * 60 * 1000
+
+        step prev remaining acc =
+            case remaining of
+                [] ->
+                    acc
+
+                m :: rest ->
+                    let
+                        day =
+                            dayKey zone m.at
+
+                        separator =
+                            case prev of
+                                Just p ->
+                                    if dayKey zone p.at == day then
+                                        []
+
+                                    else
+                                        [ ( "d" ++ String.fromInt day, viewDaySeparator zone nowMs m.at ) ]
+
+                                Nothing ->
+                                    [ ( "d" ++ String.fromInt day, viewDaySeparator zone nowMs m.at ) ]
+
+                        endsGroup =
+                            case rest of
+                                n :: _ ->
+                                    (n.direction /= m.direction)
+                                        || (n.address /= m.address)
+                                        || (n.at - m.at > groupGapMs)
+                                        || (dayKey zone n.at /= day)
+
+                                [] ->
+                                    True
+                    in
+                    step (Just m)
+                        rest
+                        (( "m" ++ String.fromInt m.id, viewSmsBubble zone multiNumber endsGroup m )
+                            :: separator
+                            ++ acc
+                        )
+    in
+    step Nothing messages []
+
+
+viewSmsBubble : Time.Zone -> Bool -> Bool -> SmsMessage -> Html Msg
+viewSmsBubble zone multiNumber endsGroup m =
+    let
+        statusLabel =
+            case m.status of
+                "failed" ->
+                    Just "Not sent"
+
+                "sending" ->
+                    Just "Sending…"
+
+                _ ->
+                    Nothing
+
+        meta =
+            String.join " · "
+                (List.filterMap identity
+                    [ Just (clockTime zone m.at)
+                    , statusLabel
+                    , if multiNumber then
+                        Just m.address
+
+                      else
+                        Nothing
+                    ]
+                )
+    in
+    div
+        [ class
+            (String.join " "
+                (List.filter (not << String.isEmpty)
+                    [ "thread-msg bubble-wrap"
+                    , if m.direction == "outgoing" then
+                        "outgoing"
+
+                      else
+                        "incoming"
+                    , if endsGroup then
+                        "group-end"
+
+                      else
+                        ""
+                    , if m.status == "failed" then
+                        "failed"
+
+                      else
+                        ""
+                    ]
+                )
+            )
+        ]
+        [ div [ class "bubble" ] [ text m.body ]
+        , if endsGroup || statusLabel /= Nothing then
+            span [ class "bubble-meta mono" ] [ text meta ]
+
+          else
+            text ""
+        ]
+
+
+viewDaySeparator : Time.Zone -> Int -> Int -> Html Msg
+viewDaySeparator zone nowMs atMs =
+    div [ class "thread-day mono" ] [ text (dayLabel zone nowMs atMs) ]
+
+
+dayKey : Time.Zone -> Int -> Int
+dayKey zone ms =
+    let
+        posix =
+            Time.millisToPosix ms
+    in
+    Time.toYear zone posix * 10000 + monthNumber (Time.toMonth zone posix) * 100 + Time.toDay zone posix
+
+
+dayLabel : Time.Zone -> Int -> Int -> String
+dayLabel zone nowMs atMs =
+    let
+        posix =
+            Time.millisToPosix atMs
+
+        key =
+            dayKey zone atMs
+
+        dayMs =
+            24 * 60 * 60 * 1000
+    in
+    if key == dayKey zone nowMs then
+        "Today"
+
+    else if key == dayKey zone (nowMs - dayMs) then
+        "Yesterday"
+
+    else if nowMs - atMs < 6 * dayMs then
+        weekdayName (Time.toWeekday zone posix)
+
+    else
+        String.left 3 (weekdayName (Time.toWeekday zone posix))
+            ++ " "
+            ++ String.fromInt (Time.toDay zone posix)
+            ++ " "
+            ++ monthShort (Time.toMonth zone posix)
+            ++ (if Time.toYear zone posix /= Time.toYear zone (Time.millisToPosix nowMs) then
+                    " " ++ String.fromInt (Time.toYear zone posix)
+
+                else
+                    ""
+               )
+
+
+clockTime : Time.Zone -> Int -> String
+clockTime zone ms =
+    let
+        posix =
+            Time.millisToPosix ms
+    in
+    String.padLeft 2 '0' (String.fromInt (Time.toHour zone posix))
+        ++ ":"
+        ++ String.padLeft 2 '0' (String.fromInt (Time.toMinute zone posix))
+
+
+weekdayName : Time.Weekday -> String
+weekdayName wd =
+    case wd of
+        Time.Mon ->
+            "Monday"
+
+        Time.Tue ->
+            "Tuesday"
+
+        Time.Wed ->
+            "Wednesday"
+
+        Time.Thu ->
+            "Thursday"
+
+        Time.Fri ->
+            "Friday"
+
+        Time.Sat ->
+            "Saturday"
+
+        Time.Sun ->
+            "Sunday"
+
+
+monthNumber : Time.Month -> Int
+monthNumber month =
+    case month of
+        Time.Jan ->
+            1
+
+        Time.Feb ->
+            2
+
+        Time.Mar ->
+            3
+
+        Time.Apr ->
+            4
+
+        Time.May ->
+            5
+
+        Time.Jun ->
+            6
+
+        Time.Jul ->
+            7
+
+        Time.Aug ->
+            8
+
+        Time.Sep ->
+            9
+
+        Time.Oct ->
+            10
+
+        Time.Nov ->
+            11
+
+        Time.Dec ->
+            12
+
+
+monthShort : Time.Month -> String
+monthShort month =
+    case month of
+        Time.Jan ->
+            "Jan"
+
+        Time.Feb ->
+            "Feb"
+
+        Time.Mar ->
+            "Mar"
+
+        Time.Apr ->
+            "Apr"
+
+        Time.May ->
+            "May"
+
+        Time.Jun ->
+            "Jun"
+
+        Time.Jul ->
+            "Jul"
+
+        Time.Aug ->
+            "Aug"
+
+        Time.Sep ->
+            "Sep"
+
+        Time.Oct ->
+            "Oct"
+
+        Time.Nov ->
+            "Nov"
+
+        Time.Dec ->
+            "Dec"
+
+
+
+-- REMINDERS
 
 
 viewReminderRow : Reminder -> Html Msg

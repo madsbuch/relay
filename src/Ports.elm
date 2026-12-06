@@ -1,9 +1,11 @@
 port module Ports exposing
     ( addTag
     , createReminder
+    , loadSmsThread
     , loadTimeline
     , logTouchpoint
     , onError
+    , onSmsThread
     , onSnapshot
     , onTimeline
     , openContact
@@ -30,6 +32,9 @@ port requestPermission : String -> Cmd msg
 
 
 port loadTimeline : String -> Cmd msg
+
+
+port loadSmsThread : Encode.Value -> Cmd msg
 
 
 port toggleStar : String -> Cmd msg
@@ -75,6 +80,9 @@ port onSnapshot : (Encode.Value -> msg) -> Sub msg
 
 
 port onTimeline : (Encode.Value -> msg) -> Sub msg
+
+
+port onSmsThread : (Encode.Value -> msg) -> Sub msg
 
 
 port onError : (String -> msg) -> Sub msg
