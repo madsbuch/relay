@@ -1,0 +1,28 @@
+{
+  "name": "relay",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "elm:make": "elm make src/Main.elm --output=src/elm-compiled.js",
+    "elm:build": "elm make src/Main.elm --optimize --output=src/elm-compiled.js",
+    "build": "NODE_ENV=production vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "app": "tauri dev",
+    "icons": "tauri icon design/logo.svg",
+    "android:init": "tauri android init --ci && bun scripts/android-signing.mjs && bun run icons",
+    "android:dev": "tauri android dev",
+    "build:android": "tauri android build --apk --target aarch64",
+    "test": "cd src-tauri && cargo test"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "elm": "^0.19.1-6",
+    "vite": "^6.3.5"
+  }
+}

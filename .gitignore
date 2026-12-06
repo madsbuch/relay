@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+elm-stuff/
+src/elm-compiled.js
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/android/
+src-tauri/gen/apple/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Signing material (never commit)
+*.jks
+*.keystore
+keystore.properties
+.signing/
+
+# OS & editors
+.DS_Store
+.vscode/
+*.swp
