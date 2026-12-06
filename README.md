@@ -8,6 +8,17 @@ Relay is a personal Android-first communications and contacts app built with:
 - **Rust** backend (`src-tauri/`)
 - **Diesel + SQLite** persistence with bundled `libsqlite3-sys` and embedded migrations
 
+## Default SMS app
+
+Relay can be the phone's default SMS app (Messages tab → **Make default**, or Android
+Settings → Apps → Default apps → SMS app). It then receives texts (stored in Android's
+SMS store, so other apps still see them), notifies per sender, sends texts, and opens
+`sms:`/`smsto:` links from other apps. The Android components live in the plugin's
+manifest: `src-tauri/crates/tauri-plugin-relay-phone/android/src/main/AndroidManifest.xml`.
+
+Not supported yet: picture and group messages (MMS) and RCS chat. While Relay is the
+default SMS app, an incoming MMS only produces a "not received" notification.
+
 ## Local Development
 
 ```bash
