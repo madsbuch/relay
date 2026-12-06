@@ -130,6 +130,38 @@ type ThreadTarget
     | SignalThread String
 
 
+{-| The phone's SIMs, and the one picked in Relay for texts (kept by Android: SmsSender.kt).
+-}
+type alias Sims =
+    { canList : Bool
+    , list : List Sim
+    , selected : Maybe Int
+    }
+
+
+type alias Sim =
+    { id : Int
+    , label : String
+    }
+
+
+simsDecoder : Decoder Sims
+simsDecoder =
+    Decode.map3 Sims
+        (Decode.field "canList" Decode.bool)
+        (Decode.field "sims" (Decode.list (Decode.map2 Sim (Decode.field "id" Decode.int) (Decode.field "label" Decode.string))))
+        (Decode.field "selected" Decode.int
+            |> Decode.map
+                (\id ->
+                    if id >= 0 then
+                        Just id
+
+                    else
+                        Nothing
+                )
+        )
+
+
 {-| A full-screen page above the tabs. The one showing is derived from the model
 (`currentScreen`); the ones it was opened from wait in `backStack`, nearest first.
 -}
@@ -225,6 +257,7 @@ type alias Model =
     , reminderTitle : String
     , reminderDue : String
     , presetDraft : String
+    , sims : Sims
     }
 
 
@@ -279,6 +312,7 @@ init flags =
       , reminderTitle = ""
       , reminderDue = ""
       , presetDraft = ""
+      , sims = { canList = True, list = [], selected = Nothing }
       }
     , Ports.syncAndLoad ()
     )
@@ -447,6 +481,8 @@ type Msg
     | SetPresetDraft String
     | SubmitPreset
     | RemovePreset Int
+    | ReceivedSims Encode.Value
+    | PickSim Int
     | SetNoteDraft String
     | SaveNote String
     | SetNewTag String
@@ -665,6 +701,21 @@ update msg model =
 
                 Nothing ->
                     ( model, Cmd.none )
+
+        ReceivedSims value ->
+            case Decode.decodeValue simsDecoder value of
+                Ok sims ->
+                    ( { model | sims = sims }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        PickSim id ->
+            let
+                sims =
+                    model.sims
+            in
+            ( { model | sims = { sims | selected = Just id } }, Ports.setSmsSim id )
 
         RemovePreset days ->
             ( model, Ports.removeCadencePreset days )
@@ -1202,6 +1253,7 @@ subscriptions _ =
         , Ports.onSmsChanged (\_ -> SmsChanged)
         , Ports.onLaunchRequest ReceivedLaunch
         , Ports.onSmsSent ReceivedSmsSent
+        , Ports.onSims ReceivedSims
         , Ports.onError ReceivedError
         , Ports.onNavBack NavigateBack
         , Ports.onSignalStatus ReceivedSignalStatus
@@ -1290,7 +1342,7 @@ viewMainShell model =
                 text ""
             ]
         , viewError model.error
-        , main_ [ class "scroll-body" ]
+        , main_ [ class "scroll-body", scrollKey (tabScrollKey model.tab) ]
             [ case model.tab of
                 MonitorTab ->
                     viewMonitor model
@@ -1514,8 +1566,7 @@ viewPersonRow model person =
     article [ class "card card-interactive", onClick (OpenPerson person.lookupKey) ]
         [ div [ class "person-row" ]
             [ div [ class "person-main" ]
-                [ span [ class "avatar" ] [ text (initials person.displayName) ]
-                , div [ class "person-info" ]
+                [ div [ class "person-info" ]
                     [ div [ class "person-name" ]
                         [ text
                             (if person.starred then
@@ -1552,6 +1603,27 @@ viewPersonRow model person =
                 ]
             ]
         ]
+
+
+{-| Names a scrolling list so main.js can keep its position: going back (or switching
+tabs) returns to where it was; opening a screen anew starts at the top.
+-}
+scrollKey : String -> Attribute msg
+scrollKey key =
+    attribute "data-scroll-key" key
+
+
+tabScrollKey : Tab -> String
+tabScrollKey tab =
+    case tab of
+        MonitorTab ->
+            "tab:monitor"
+
+        MessagesTab ->
+            "tab:messages"
+
+        PeopleTab ->
+            "tab:people"
 
 
 viewPersonPage : Model -> Person -> Html Msg
@@ -1601,11 +1673,10 @@ viewPersonPage model person =
                 ]
             ]
         , viewError model.error
-        , main_ [ class "scroll-body" ]
+        , main_ [ class "scroll-body", scrollKey ("person:" ++ person.lookupKey) ]
             [ div [ class "card" ]
                 [ div [ class "person-main" ]
-                    [ span [ class "avatar avatar-lg" ] [ text (initials person.displayName) ]
-                    , div [ class "person-info" ]
+                    [ div [ class "person-info" ]
                         [ h2 [ class "brand-title" ] [ text person.displayName ]
                         , if not (String.isEmpty person.jobTitle) || not (String.isEmpty person.company) then
                             p [ class "person-sub" ]
@@ -1718,7 +1789,6 @@ viewPersonPage model person =
 
                           else
                             text ""
-                        , button [ class "link-btn", onClick ToggleSettings ] [ text "Edit presets" ]
                         ]
                     ]
                 , div [ class "chip-row chip-row-wrap" ]
@@ -2286,17 +2356,7 @@ viewSmsThread model thread =
                                     []
                            )
                     )
-                    [ span [ class "avatar avatar-sm" ]
-                        [ text
-                            (case person of
-                                Just p ->
-                                    initials p.displayName
-
-                                Nothing ->
-                                    "#"
-                            )
-                        ]
-                    , div [ class "person-info" ]
+                    [ div [ class "person-info" ]
                         [ div [ class "person-name" ] [ text threadTitle ]
                         , div [ class "person-sub mono" ]
                             [ span [ class ("channel-tag channel-" ++ String.toLower threadChannel) ] [ text threadChannel ]
@@ -2310,12 +2370,6 @@ viewSmsThread model thread =
                             ]
                         ]
                     ]
-                , case reply of
-                    Just phone ->
-                        button [ class "icon-btn", onClick (OpenNativeDialer phone), title "Call" ] [ text "☎" ]
-
-                    Nothing ->
-                        text ""
                 ]
             ]
         , viewError model.error
@@ -2390,41 +2444,87 @@ viewSmsComposer model thread reply perms =
 
         Just to ->
             if perms.canSend then
-                Html.form [ class "composer", onSubmit SendSms ]
-                    [ textarea
-                        [ class "composer-input"
-                        , placeholder ("Text " ++ to)
-                        , value thread.draft
-                        , onInput SetSmsDraft
-                        , rows (composerRows thread.draft)
-                        , spellcheck True
-                        ]
-                        []
-                    , button
-                        [ type_ "submit"
-                        , class "btn-primary composer-send"
-                        , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
-                        ]
-                        [ text
-                            (if thread.sending then
-                                "…"
-
-                             else
-                                "Send"
-                            )
-                        ]
+                div [ class "composer-stack" ]
+                    [ viewSimPicker model
+                    , viewSmsForm thread to
                     ]
 
             else
-                div [ class "composer-fallback" ]
-                    [ button [ class "btn-secondary thread-reply", onClick (OpenNativeSms to) ]
-                        [ text "Reply in Messages ↗" ]
-                    , if perms.defaultSms then
-                        button [ class "link-btn", onClick (RequestPermission "send") ] [ text "Allow sending from Relay" ]
+                viewSmsNoSend model thread to perms
 
-                      else
-                        button [ class "link-btn", onClick RequestDefaultSms ] [ text "Make Relay your SMS app to reply here" ]
-                    ]
+
+viewSmsForm : SmsThread -> String -> Html Msg
+viewSmsForm thread to =
+    Html.form [ class "composer", onSubmit SendSms ]
+        [ textarea
+            [ class "composer-input"
+            , placeholder ("Text " ++ to)
+            , value thread.draft
+            , onInput SetSmsDraft
+            , rows (composerRows thread.draft)
+            , spellcheck True
+            ]
+            []
+        , button
+            [ type_ "submit"
+            , class "btn-primary composer-send"
+            , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
+            ]
+            [ text
+                (if thread.sending then
+                    "…"
+
+                 else
+                    "Send"
+                )
+            ]
+        ]
+
+
+viewSmsNoSend : Model -> SmsThread -> String -> Permissions -> Html Msg
+viewSmsNoSend _ _ to perms =
+    div [ class "composer-fallback" ]
+        [ button [ class "btn-secondary thread-reply", onClick (OpenNativeSms to) ]
+            [ text "Reply in Messages ↗" ]
+        , if perms.defaultSms then
+            button [ class "link-btn", onClick (RequestPermission "send") ] [ text "Allow sending from Relay" ]
+
+          else
+            button [ class "link-btn", onClick RequestDefaultSms ] [ text "Make Relay your SMS app to reply here" ]
+        ]
+
+
+{-| Which SIM texts leave from, on a phone with more than one. The pick is kept.
+-}
+viewSimPicker : Model -> Html Msg
+viewSimPicker model =
+    if not model.sims.canList then
+        div [ class "sim-picker" ]
+            [ button [ class "link-btn", onClick (RequestPermission "phoneState") ] [ text "Choose which SIM sends texts" ] ]
+
+    else if List.length model.sims.list < 2 then
+        text ""
+
+    else
+        div [ class "sim-picker" ]
+            (span [ class "sim-picker-label" ] [ text "Send from" ]
+                :: List.map
+                    (\sim ->
+                        button
+                            [ type_ "button"
+                            , class
+                                (if model.sims.selected == Just sim.id then
+                                    "chip active"
+
+                                 else
+                                    "chip"
+                                )
+                            , onClick (PickSim sim.id)
+                            ]
+                            [ text sim.label ]
+                    )
+                    model.sims.list
+            )
 
 
 composerRows : String -> Int
@@ -3377,17 +3477,7 @@ viewConversationRow model convo =
         , onClick (OpenConversation convo)
         ]
         [ div [ class "person-main" ]
-            [ span [ class "avatar" ]
-                [ text
-                    (case person of
-                        Just p ->
-                            initials p.displayName
-
-                        Nothing ->
-                            "#"
-                    )
-                ]
-            , div [ class "person-info" ]
+            [ div [ class "person-info" ]
                 [ div [ class "convo-top" ]
                     [ span [ class "person-name" ] [ text name ]
                     , span [ class "convo-meta" ]
@@ -3800,16 +3890,6 @@ matchesPeopleFilter filter p =
 findPerson : String -> List Person -> Maybe Person
 findPerson key list =
     List.head (List.filter (\p -> p.lookupKey == key) list)
-
-
-initials : String -> String
-initials name =
-    name
-        |> String.words
-        |> List.take 2
-        |> List.filterMap (String.uncons >> Maybe.map Tuple.first)
-        |> String.fromList
-        |> String.toUpper
 
 
 formatDaysAgo : Int -> String

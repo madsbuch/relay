@@ -115,21 +115,56 @@ internal object SmsSender {
         context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * The SIM to send from. Android leaves this to the default SMS app when no SIM is chosen
+     * The SIM to send from. The one picked in Relay wins. Android leaves this to the default SMS app when no SIM is chosen
      * for texts ("ask every time" on a dual-SIM phone), and drops the text otherwise. So:
      * the SIM chosen for texts; else the SIM of the latest text with this number, so a reply
      * leaves from the SIM the conversation is on; else the first active SIM; else the default.
      */
     private fun smsSubscription(context: Context, to: String): Int {
+        val active = activeSims(context)
+        preferredSim(context)
+            ?.takeIf { active == null || it in active }
+            ?.let { return it }
+
         val chosen = SubscriptionManager.getDefaultSmsSubscriptionId()
         if (chosen != SubscriptionManager.INVALID_SUBSCRIPTION_ID) return chosen
 
-        val active = activeSims(context)
         lastSubscription(context, to)
             ?.takeIf { active == null || it in active }
             ?.let { return it }
         active?.firstOrNull()?.let { return it }
         return SubscriptionManager.getDefaultSubscriptionId()
+    }
+
+    private const val PREFS = "relay_sms"
+    private const val KEY_SIM = "sim"
+
+    /** The SIM picked in Relay for texts, if any. */
+    fun preferredSim(context: Context): Int? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_SIM, -1).takeIf { it >= 0 }
+
+    fun setPreferredSim(context: Context, subscriptionId: Int?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (subscriptionId == null || subscriptionId < 0) remove(KEY_SIM) else putInt(KEY_SIM, subscriptionId)
+        }.apply()
+    }
+
+    /** The active SIMs for the picker: id and a label ("SIM 1 · Telenor"), in slot order. */
+    fun simChoices(context: Context): List<Pair<Int, String>>? {
+        if (!canListSims(context)) return null
+        return try {
+            context.getSystemService(SubscriptionManager::class.java)
+                ?.activeSubscriptionInfoList
+                ?.sortedBy { it.simSlotIndex }
+                ?.map { info ->
+                    val name = (info.displayName?.toString() ?: "").ifBlank { info.carrierName?.toString() ?: "" }
+                    val slot = "SIM ${info.simSlotIndex + 1}"
+                    info.subscriptionId to (if (name.isBlank()) slot else "$slot · $name")
+                }
+                ?: emptyList()
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     /** Active SIMs in slot order, or null without permission to list them. */

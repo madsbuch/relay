@@ -141,6 +141,17 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    /// The phone's SIMs and the one picked for texts.
+    pub async fn list_sims(&self) -> crate::Result<serde_json::Value> {
+        self.call("listSims", ()).await
+    }
+
+    /// Picks the SIM texts are sent from (-1: automatic).
+    pub async fn set_sms_sim(&self, id: i32) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("setSmsSim", json!({ "id": id })).await?;
+        Ok(())
+    }
+
     /// Replaces the open items behind the to-do notification (a JSON array).
     pub async fn set_agenda(&self, items_json: &str) -> crate::Result<()> {
         let _: serde_json::Value = self

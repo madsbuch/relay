@@ -36,6 +36,11 @@ private const val ALIAS_NOTIFICATIONS = "notifications"
 private const val ALIAS_PHONE_STATE = "phoneState"
 
 @InvokeArg
+class SmsSimArgs {
+    var id: Int = -1
+}
+
+@InvokeArg
 class AgendaArgs {
     var itemsJson: String = "[]"
 }
@@ -160,6 +165,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
             "sms" -> ALIAS_SMS
             "calls" -> ALIAS_CALLS
             "send" -> ALIAS_SEND
+            "phoneState" -> ALIAS_PHONE_STATE
             "notifications" -> {
                 if (notificationsAllowed()) {
                     invoke.resolve(permissionsObject())
@@ -378,6 +384,28 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun takeLaunchRequest(invoke: Invoke) {
         invoke.resolve(JSObject().put("request", RelayEvents.takeLaunch()))
+    }
+
+    /** The phone's SIMs and the one picked for texts (`canList` false without permission). */
+    @Command
+    fun listSims(invoke: Invoke) {
+        val choices = SmsSender.simChoices(activity)
+        val sims = JSArray()
+        choices?.forEach { (id, label) -> sims.put(JSObject().put("id", id).put("label", label)) }
+        invoke.resolve(
+            JSObject()
+                .put("canList", choices != null)
+                .put("sims", sims)
+                .put("selected", SmsSender.preferredSim(activity) ?: -1),
+        )
+    }
+
+    /** Picks the SIM texts are sent from (-1: let Relay choose). Kept across restarts. */
+    @Command
+    fun setSmsSim(invoke: Invoke) {
+        val args = invoke.parseArgs(SmsSimArgs::class.java)
+        SmsSender.setPreferredSim(activity, args.id)
+        invoke.resolve()
     }
 
     /** Replaces the open check-ins and reminders behind the to-do notification. */

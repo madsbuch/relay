@@ -19,6 +19,8 @@ port module Ports exposing
     , copyText
     , onSmsChanged
     , onSmsSent
+    , onSims
+    , setSmsSim
     , onSmsThread
     , onSnapshot
     , onTimeline
@@ -172,3 +174,11 @@ port copyText : String -> Cmd msg
 
 
 port onSignalStatus : (Encode.Value -> msg) -> Sub msg
+
+
+{-| The phone's SIMs: `{ canList, sims : [{ id, label }], selected }` (-1: none picked). -}
+port onSims : (Encode.Value -> msg) -> Sub msg
+
+
+{-| Picks the SIM texts are sent from; kept across restarts. -}
+port setSmsSim : Int -> Cmd msg

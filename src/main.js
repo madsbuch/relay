@@ -148,7 +148,7 @@ app.ports.syncAndLoad.subscribe(() => {
 });
 
 app.ports.requestPermission.subscribe((kind) => {
-  callSnapshot("request_permission", { kind });
+  callSnapshot("request_permission", { kind }).then(refreshSims);
 });
 
 app.ports.loadTimeline.subscribe(async (lookupKey) => {
@@ -200,6 +200,21 @@ app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, signalThread })
   } else {
     callVoid("mark_sms_read", { lookupKey, threadId, address });
   }
+});
+
+// SIMs for the composer's "Send from" picker (dual-SIM phones).
+async function refreshSims() {
+  try {
+    app.ports.onSims.send(await invoke("list_sims"));
+  } catch (_) {
+    // Not on Android, or no telephony.
+  }
+}
+refreshSims();
+
+app.ports.setSmsSim.subscribe(async (id) => {
+  await invoke("set_sms_sim", { id }).catch(() => {});
+  refreshSims();
 });
 
 app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body }) => {
@@ -401,6 +416,62 @@ function syncNav() {
   }
 }
 
+// Scroll memory for lists marked data-scroll-key (scrollKey in Main.elm): going back or
+// switching tabs returns a list to where it was; a screen opened anew starts at the top.
+// Elm sets the nav depth (setNavDepth, below) before it renders the new screen, so a
+// rising depth here means "opened anew". Lists fill in after they appear (conversations
+// load), so a restore is retried as the page changes, until it lands, the user touches
+// the screen, or 2 seconds pass.
+const scrollMemory = new Map();
+let scrollDepth = 0;
+let restoring = null; // { el, top, until }
+
+function settleScroll() {
+  for (const el of document.querySelectorAll("[data-scroll-key]")) {
+    const key = el.dataset.scrollKey;
+    if (el.relayScrollKey === key) continue;
+    el.relayScrollKey = key;
+    const fresh = navTarget > scrollDepth;
+    if (fresh) scrollMemory.delete(key);
+    const top = fresh ? 0 : scrollMemory.get(key) || 0;
+    el.scrollTop = top;
+    restoring = top > 0 ? { el, top, until: Date.now() + 2000 } : null;
+  }
+  scrollDepth = navTarget;
+  if (restoring) {
+    const r = restoring;
+    if (!r.el.isConnected || Date.now() > r.until) {
+      restoring = null;
+    } else {
+      r.el.scrollTop = r.top;
+      if (Math.abs(r.el.scrollTop - r.top) <= 1) restoring = null;
+    }
+  }
+}
+
+new MutationObserver(settleScroll).observe(document.body, {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ["data-scroll-key"],
+});
+
+document.addEventListener(
+  "scroll",
+  (event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLElement) || !el.dataset.scrollKey) return;
+    if (el.relayScrollKey !== el.dataset.scrollKey) return; // not settled yet
+    if (restoring && restoring.el === el) return; // our restore, or clamped while loading
+    scrollMemory.set(el.dataset.scrollKey, el.scrollTop);
+  },
+  true,
+);
+
+for (const type of ["touchstart", "wheel"]) {
+  document.addEventListener(type, () => (restoring = null), { capture: true, passive: true });
+}
+
 app.ports.setNavDepth.subscribe((depth) => {
   navTarget = depth;
   syncNav();
@@ -428,6 +499,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     invoke("signal_resume").catch(() => {});
     callSnapshot("sync_and_load");
+    refreshSims();
   }
 });
 

@@ -273,6 +273,16 @@ async fn signal_unlink(signal: State<'_, Signal>) -> Result<(), String> {
     signal.unlink().await
 }
 
+#[tauri::command]
+async fn list_sims(app: AppHandle) -> Result<serde_json::Value, String> {
+    app.relay_phone().list_sims().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_sms_sim(app: AppHandle, id: i32) -> Result<(), String> {
+    app.relay_phone().set_sms_sim(id).await.map_err(|e| e.to_string())
+}
+
 /// The open check-ins and reminders, each with when it falls due, for the to-do notification.
 #[tauri::command]
 async fn set_agenda(app: AppHandle, items: serde_json::Value) -> Result<(), String> {
@@ -576,6 +586,8 @@ pub fn run() {
             send_signal,
             share_image,
             set_agenda,
+            list_sims,
+            set_sms_sim,
             request_permission,
             get_person_timeline,
             get_sms_thread,

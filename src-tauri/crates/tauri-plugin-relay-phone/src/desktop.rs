@@ -298,6 +298,14 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn list_sims(&self) -> crate::Result<serde_json::Value> {
+        Ok(serde_json::json!({ "canList": true, "sims": [], "selected": -1 }))
+    }
+
+    pub async fn set_sms_sim(&self, _id: i32) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn set_agenda(&self, _items_json: &str) -> crate::Result<()> {
         Ok(())
     }
