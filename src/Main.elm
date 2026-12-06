@@ -1353,7 +1353,20 @@ showPerson key model =
         , reminderTitle = ""
         , reminderDue = ""
       }
-    , Ports.loadTimeline key
+    , Cmd.batch
+        [ Ports.loadTimeline key
+        , case findPerson key model.snapshot.people of
+            Just person ->
+                if model.signal.state == "linked" && person.signalThread == Nothing && not (List.isEmpty person.phones) then
+                    -- Are they on Signal? Then the Signal button lights up, chat or not.
+                    Ports.signalDiscover key
+
+                else
+                    Cmd.none
+
+            Nothing ->
+                Cmd.none
+        ]
     )
 
 

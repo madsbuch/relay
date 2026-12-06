@@ -328,6 +328,16 @@ window.addEventListener("relay:signal-changed", () => {
 });
 refreshSignalStatus();
 
+app.ports.signalDiscover.subscribe(async (lookupKey) => {
+  // Quiet: a page opening shouldn't show an error if Signal can't be asked right now.
+  try {
+    const snap = await invoke("signal_discover", { lookupKey });
+    app.ports.onSnapshot.send(localizeSnapshot(snap));
+  } catch {
+    // Not on Android, or Signal unreachable.
+  }
+});
+
 app.ports.signalLink.subscribe(() => callVoid("signal_link"));
 app.ports.signalCancelLink.subscribe(() => callVoid("signal_cancel_link"));
 app.ports.signalUnlink.subscribe(async () => {

@@ -23,7 +23,7 @@ diesel_migrations = { version = "2.4", features = ["sqlite"] }
 # Pinned to 0.36, the version sqlx (the Signal store) links; Diesel accepts it.
 libsqlite3-sys = { version = "0.36", features = ["bundled"] }
 # Signal, as a linked device (like Signal Desktop). Unofficial client libraries.
-presage = { git = "https://github.com/whisperfish/presage", rev = "529da9b" }
+presage = { git = "https://github.com/whisperfish/presage", rev = "529da9b", features = ["cdsi"] }
 # Without SQLCipher: its fork does not build for ARM, and a key kept beside the database
 # in the app's private storage would add nothing. Android encrypts that storage at rest.
 presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "529da9b", default-features = false }

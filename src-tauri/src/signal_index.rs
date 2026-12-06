@@ -10,7 +10,7 @@ use diesel::sqlite::SqliteConnection;
 
 use crate::db::{phone_suffix, DbResult};
 use crate::models::{ConversationDto, SmsMessageDto, SmsThreadDto};
-use crate::schema::{people, signal_contacts, signal_groups, signal_messages};
+use crate::schema::{people, signal_contacts, signal_discovery, signal_groups, signal_messages};
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("Signal index: {e}")
@@ -190,6 +190,7 @@ pub fn clear(conn: &mut SqliteConnection) -> DbResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
         diesel::delete(signal_messages::table).execute(tx)?;
         diesel::delete(signal_contacts::table).execute(tx)?;
+        diesel::delete(signal_discovery::table).execute(tx)?;
         diesel::delete(signal_groups::table).execute(tx)?;
         Ok(())
     })
@@ -198,13 +199,98 @@ pub fn clear(conn: &mut SqliteConnection) -> DbResult<()> {
 
 /// Signal contacts by the last 7 digits of their number.
 fn uuid_by_phone_key(conn: &mut SqliteConnection) -> DbResult<HashMap<String, String>> {
-    Ok(signal_contacts::table
-        .filter(signal_contacts::phone_key.is_not_null())
-        .select((signal_contacts::phone_key.assume_not_null(), signal_contacts::uuid))
+    // Numbers found by contact discovery, then Signal's own contacts over them.
+    let mut out: HashMap<String, String> = signal_discovery::table
+        .filter(signal_discovery::uuid.is_not_null())
+        .select((signal_discovery::phone_key, signal_discovery::uuid.assume_not_null()))
         .load::<(String, String)>(conn)
         .map_err(err)?
         .into_iter()
-        .collect())
+        .collect();
+    out.extend(
+        signal_contacts::table
+            .filter(signal_contacts::phone_key.is_not_null())
+            .select((signal_contacts::phone_key.assume_not_null(), signal_contacts::uuid))
+            .load::<(String, String)>(conn)
+            .map_err(err)?,
+    );
+    Ok(out)
+}
+
+/// How long a "not on Signal" answer is trusted before the number is asked about again.
+pub const DISCOVERY_RECHECK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// People's numbers that Relay doesn't yet know to be on Signal or not (or hasn't asked
+/// about lately), for contact discovery. Only the people named, if any.
+pub fn undiscovered_phones(
+    conn: &mut SqliteConnection,
+    lookup_keys: Option<&[String]>,
+    now: i64,
+) -> DbResult<Vec<String>> {
+    let known: std::collections::HashSet<String> = uuid_by_phone_key(conn)?.into_keys().collect();
+    let recent: std::collections::HashSet<String> = signal_discovery::table
+        .filter(signal_discovery::checked_at.gt(now - DISCOVERY_RECHECK_MS))
+        .select(signal_discovery::phone_key)
+        .load::<String>(conn)
+        .map_err(err)?
+        .into_iter()
+        .collect();
+    let mut query = people::table.select((people::lookup_key, people::phones_json)).into_boxed();
+    if let Some(keys) = lookup_keys {
+        query = query.filter(people::lookup_key.eq_any(keys.to_vec()));
+    }
+    let rows = query.load::<(String, String)>(conn).map_err(err)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (_, phones_json) in rows {
+        for phone in serde_json::from_str::<Vec<String>>(&phones_json).unwrap_or_default() {
+            let Some(key) = phone_suffix(&phone) else { continue };
+            if known.contains(&key) || recent.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            out.push(phone);
+        }
+    }
+    Ok(out)
+}
+
+/// Records contact discovery's answers: (number as asked, its account if on Signal).
+pub fn record_discovery(conn: &mut SqliteConnection, answers: &[(String, Option<String>)], now: i64) -> DbResult<()> {
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        for (phone, uuid) in answers {
+            let Some(key) = phone_suffix(phone) else { continue };
+            diesel::replace_into(signal_discovery::table)
+                .values((
+                    signal_discovery::phone_key.eq(&key),
+                    signal_discovery::phone.eq(phone),
+                    signal_discovery::uuid.eq(uuid.as_deref()),
+                    signal_discovery::checked_at.eq(now),
+                ))
+                .execute(tx)?;
+        }
+        Ok(())
+    })
+    .map_err(err)
+}
+
+/// The number key of a Signal account: from Signal's contacts, else from discovery.
+fn phone_key_of(conn: &mut SqliteConnection, uuid: &str) -> DbResult<Option<String>> {
+    let synced: Option<String> = signal_contacts::table
+        .find(uuid)
+        .select(signal_contacts::phone_key)
+        .first::<Option<String>>(conn)
+        .optional()
+        .map_err(err)?
+        .flatten();
+    if synced.is_some() {
+        return Ok(synced);
+    }
+    signal_discovery::table
+        .filter(signal_discovery::uuid.eq(uuid))
+        .select(signal_discovery::phone_key)
+        .first::<String>(conn)
+        .optional()
+        .map_err(err)
 }
 
 /// The 1:1 Signal chat of each person whose number is on Signal, by lookup key.
@@ -234,14 +320,7 @@ pub fn person_threads(conn: &mut SqliteConnection) -> DbResult<HashMap<String, S
 /// A 1:1 Signal message with `uuid` at `at` counts as a touch with the people who
 /// have that contact's number.
 pub fn record_touch(conn: &mut SqliteConnection, uuid: &str, at: i64) -> DbResult<bool> {
-    let phone_key: Option<String> = signal_contacts::table
-        .find(uuid)
-        .select(signal_contacts::phone_key)
-        .first::<Option<String>>(conn)
-        .optional()
-        .map_err(err)?
-        .flatten();
-    let Some(phone_key) = phone_key else {
+    let Some(phone_key) = phone_key_of(conn, uuid)? else {
         return Ok(false);
     };
     let rows = people::table
@@ -286,13 +365,43 @@ struct LatestRow {
 
 /// What to call a thread, and the number of a 1:1 chat when known.
 fn thread_titles(conn: &mut SqliteConnection) -> DbResult<(HashMap<String, (String, String)>, HashMap<String, String>)> {
-    let contacts = signal_contacts::table
+    // Accounts found by number: named after the person with that number, if any.
+    let mut names_by_key: HashMap<String, String> = HashMap::new();
+    for (name, phones_json) in people::table
+        .select((people::display_name, people::phones_json))
+        .load::<(String, String)>(conn)
+        .map_err(err)?
+    {
+        for phone in serde_json::from_str::<Vec<String>>(&phones_json).unwrap_or_default() {
+            if let Some(key) = phone_suffix(&phone) {
+                names_by_key.entry(key).or_insert_with(|| name.clone());
+            }
+        }
+    }
+    let mut contacts: HashMap<String, (String, String)> = signal_discovery::table
+        .filter(signal_discovery::uuid.is_not_null())
+        .select((signal_discovery::uuid.assume_not_null(), signal_discovery::phone_key, signal_discovery::phone))
+        .load::<(String, String, String)>(conn)
+        .map_err(err)?
+        .into_iter()
+        .map(|(uuid, key, phone)| (contact_key(&uuid), (names_by_key.get(&key).cloned().unwrap_or_default(), phone)))
+        .collect();
+    let synced: Vec<(String, (String, String))> = signal_contacts::table
         .select((signal_contacts::uuid, signal_contacts::name, signal_contacts::phone))
         .load::<(String, String, Option<String>)>(conn)
         .map_err(err)?
         .into_iter()
         .map(|(uuid, name, phone)| (contact_key(&uuid), (name, phone.unwrap_or_default())))
         .collect();
+    for (key, (name, phone)) in synced {
+        let entry = contacts.entry(key).or_default();
+        if !name.trim().is_empty() {
+            entry.0 = name;
+        }
+        if !phone.is_empty() {
+            entry.1 = phone;
+        }
+    }
     let groups = signal_groups::table
         .select((signal_groups::thread_key, signal_groups::title))
         .load::<(String, String)>(conn)
@@ -421,6 +530,46 @@ mod tests {
 
     fn msg<'a>(thread_key: &'a str, sender: &'a str, outgoing: bool, at: i64, body: &'a str) -> NewMessage<'a> {
         NewMessage { thread_key, sender_uuid: sender, outgoing, status: "received", sent_at: at, body }
+    }
+
+    #[test]
+    fn people_found_by_number_get_a_chat() {
+        let mut conn = db::open_in_memory().unwrap();
+        let people: Vec<DeviceContact> = serde_json::from_value(serde_json::json!([
+            { "lookupKey": "luna", "name": "Luna", "phones": ["20 41 88 12", "+45 31 00 00 01"], "emails": [] },
+            { "lookupKey": "otto", "name": "Otto", "phones": ["+45 40 00 00 02"], "emails": [] }
+        ]))
+        .unwrap();
+        db::sync_device_data(&mut conn, &people, &[]).unwrap();
+
+        let all = undiscovered_phones(&mut conn, None, 10_000).unwrap();
+        assert_eq!(all.len(), 3);
+        let luna = undiscovered_phones(&mut conn, Some(&["luna".to_string()]), 10_000).unwrap();
+        assert_eq!(luna, vec!["20 41 88 12".to_string(), "+45 31 00 00 01".to_string()]);
+
+        record_discovery(
+            &mut conn,
+            &[("20 41 88 12".into(), Some("u-luna".into())), ("+45 40 00 00 02".into(), None)],
+            10_000,
+        )
+        .unwrap();
+        // Asked about: not again (Otto's "no" until a week has passed).
+        assert_eq!(undiscovered_phones(&mut conn, None, 20_000).unwrap(), vec!["+45 31 00 00 01".to_string()]);
+        assert_eq!(undiscovered_phones(&mut conn, None, 10_000 + DISCOVERY_RECHECK_MS + 1).unwrap().len(), 2);
+
+        let threads = person_threads(&mut conn).unwrap();
+        assert_eq!(threads.get("luna").map(String::as_str), Some("c:u-luna"));
+        assert!(!threads.contains_key("otto"));
+
+        // A message with an account found by number counts as a touch, and the chat is
+        // named after the person.
+        assert!(record_touch(&mut conn, "u-luna", 5_000).unwrap());
+        assert!(insert_message(&mut conn, &msg("c:u-luna", "me", true, 5_000, "Hi")).unwrap());
+        assert_eq!(conversations(&mut conn, 10).unwrap()[0].title, "Luna");
+
+        // Signal's own contact sync doesn't drop what discovery found.
+        replace_contacts(&mut conn, &[]).unwrap();
+        assert_eq!(person_threads(&mut conn).unwrap().get("luna").map(String::as_str), Some("c:u-luna"));
     }
 
     #[test]

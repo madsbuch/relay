@@ -60,8 +60,11 @@ an unofficial Rust client built on Signal's libsignal. It then:
 
 - lists Signal chats (1:1 and groups) in the Messages tab, under the channel menu;
 - reads and sends Signal messages in the thread view;
-- counts 1:1 messages as touches and shows them on the person's timeline, matching
-  Signal contacts to people by phone number.
+- counts 1:1 messages as touches, matching Signal contacts to people by phone number;
+- finds which of your contacts are on Signal (Signal's contact discovery, once after
+  linking and when you open someone not yet known; "not on Signal" is asked again
+  after a week, `signal_discovery`), so you can write to anyone on Signal from their
+  page, chat or not. People who hide their number from discovery aren't found.
 
 How it works: `src-tauri/src/signal.rs` runs the presage client on its own thread
 (its store is not `Send`), keeps a connection open while the app runs and copies each
@@ -73,7 +76,8 @@ Limits:
 
 - **Linking needs a second screen.** Signal links devices by scanning a QR code with
   the phone's camera, and Relay runs on that same phone: share the code (Share code)
-  to a computer or tablet and scan it there.
+  to a computer or tablet and scan it there. A code lasts about 90 seconds; Relay
+  shows a new one when it expires, and stays awake meanwhile (a foreground service).
 - **No history.** A linked device only receives messages from the moment it's linked.
   Signal offers to transfer recent history; presage can't import it yet, so decline.
 - **Receiving needs the app running.** Signal queues messages for the device, and

@@ -67,6 +67,11 @@ enum Command {
     },
     /// The app came to the foreground: reconnect now if the connection dropped.
     Resume,
+    /// Ask Signal which of these people's numbers (everyone's, if None) are on Signal.
+    Discover {
+        lookup_keys: Option<Vec<String>>,
+        reply: oneshot::Sender<Result<usize, String>>,
+    },
 }
 
 /// Handle to the Signal thread, kept in Tauri's state.
@@ -134,6 +139,13 @@ impl Signal {
         self.send(Command::Send { thread_key, body, reply })?;
         rx.await.map_err(|_| "Signal has stopped".to_string())?
     }
+
+    /// Finds which of these people are on Signal; returns how many accounts were found.
+    pub async fn discover(&self, lookup_keys: Option<Vec<String>>) -> Result<usize, String> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Command::Discover { lookup_keys, reply })?;
+        rx.await.map_err(|_| "Signal has stopped".to_string())?
+    }
 }
 
 /// Tell the web view that Signal's state or messages changed.
@@ -154,6 +166,9 @@ fn set_status(app: &AppHandle, status: &Arc<Mutex<SignalStatus>>, f: impl FnOnce
 /// after about 90 seconds (measured: `signal_link_code_lifetime`), so ten is about 15
 /// minutes of codes, as long as the keep-awake service runs.
 const MAX_LINK_CODES: u32 = 10;
+
+/// Numbers per contact discovery request.
+const DISCOVERY_CHUNK: usize = 500;
 
 /// The link code's connection closed with no scan: the code expired (or the network
 /// dropped). Anything else (a refused link, a network error at the start) is a real error.
@@ -195,6 +210,8 @@ struct Worker {
     client: RefCell<Option<Client>>,
     receiving: RefCell<Option<JoinHandle<()>>>,
     linking: RefCell<Option<JoinHandle<()>>>,
+    /// Everyone's numbers were looked up this session (after the first sync).
+    discovered_all: std::cell::Cell<bool>,
     /// Wakes the receive loop out of its backoff.
     wake: Notify,
 }
@@ -230,6 +247,7 @@ async fn worker(
         client: RefCell::new(None),
         receiving: RefCell::new(None),
         linking: RefCell::new(None),
+        discovered_all: std::cell::Cell::new(false),
         wake: Notify::new(),
     });
 
@@ -265,6 +283,12 @@ async fn worker(
                 let w = w.clone();
                 spawn_local(async move {
                     let _ = reply.send(w.send(&thread_key, &body).await);
+                });
+            }
+            Command::Discover { lookup_keys, reply } => {
+                let w = w.clone();
+                spawn_local(async move {
+                    let _ = reply.send(w.discover(lookup_keys).await);
                 });
             }
             Command::Resume => {
@@ -419,6 +443,14 @@ impl Worker {
                             Received::QueueEmpty => {
                                 self.copy_contacts(&client).await;
                                 set_status(&self.app, &self.status, |s| s.synced = true);
+                                if !self.discovered_all.replace(true) {
+                                    // Which of your contacts are on Signal, so you can write
+                                    // to them before either of you has.
+                                    let w = self.clone();
+                                    spawn_local(async move {
+                                        let _ = w.discover(None).await;
+                                    });
+                                }
                             }
                             Received::Content(content) => self.index(&client, &content).await,
                             Received::DecryptionError(_) => {}
@@ -440,6 +472,61 @@ impl Worker {
             }
             backoff = (backoff * 2).min(MAX_BACKOFF);
         }
+    }
+
+    /// Asks Signal's contact discovery which of these people's numbers (everyone's, if
+    /// None) have an account, and records the answers. Numbers are asked about once, and
+    /// "not on Signal" again after a week. Returns how many accounts were found.
+    async fn discover(self: &Rc<Self>, lookup_keys: Option<Vec<String>>) -> Result<usize, String> {
+        use presage::libsignal_service::prelude::phonenumber;
+        let Some(mut client) = self.client.borrow().clone() else {
+            return Ok(0);
+        };
+        let now = crate::db::now_ms();
+        let phones = with_db(&self.app, |c| index::undiscovered_phones(c, lookup_keys.as_deref(), now))?;
+        if phones.is_empty() {
+            return Ok(0);
+        }
+        // Numbers saved without a country code are taken to be in your own country.
+        let region = client.registration_data().phone_number.country().id();
+        let e164 = |n: &phonenumber::PhoneNumber| n.format().mode(phonenumber::Mode::E164).to_string();
+        let mut asked: Vec<(String, String, phonenumber::PhoneNumber)> = Vec::new();
+        for raw in phones {
+            let digits: String = raw.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
+            let digits = match digits.strip_prefix("00") {
+                Some(rest) => format!("+{rest}"),
+                None => digits,
+            };
+            if let Ok(number) = phonenumber::parse(region, &digits) {
+                if phonenumber::is_valid(&number) {
+                    asked.push((raw, e164(&number), number));
+                }
+            }
+        }
+        let mut found = 0;
+        for chunk in asked.chunks(DISCOVERY_CHUNK) {
+            let results = client
+                .discover_contacts_by_phone_number(chunk.iter().map(|(_, _, n)| n.clone()))
+                .await
+                .map_err(|e| format!("Signal contact discovery: {e}"))?;
+            let by_number: std::collections::HashMap<String, String> = results
+                .into_iter()
+                .filter_map(|(number, service_id)| match service_id {
+                    Some(ServiceId::Aci(aci)) => Some((e164(&number), aci.service_id_string())),
+                    _ => None,
+                })
+                .collect();
+            let answers: Vec<(String, Option<String>)> = chunk
+                .iter()
+                .map(|(raw, number, _)| (raw.clone(), by_number.get(number).cloned()))
+                .collect();
+            found += answers.iter().filter(|(_, uuid)| uuid.is_some()).count();
+            with_db(&self.app, |c| index::record_discovery(c, &answers, now))?;
+        }
+        if found > 0 {
+            notify_ui(&self.app);
+        }
+        Ok(found)
     }
 
     /// Copy Signal's contacts and group names into Relay's index.

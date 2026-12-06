@@ -107,6 +107,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    signal_discovery (phone_key) {
+        phone_key -> Text,
+        phone -> Text,
+        uuid -> Nullable<Text>,
+        checked_at -> BigInt,
+    }
+}
+
+diesel::table! {
     signal_groups (thread_key) {
         thread_key -> Text,
         title -> Text,
@@ -170,6 +179,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     person_tags,
     reminders,
     signal_contacts,
+    signal_discovery,
     signal_groups,
     signal_messages,
     sms_read_marks,

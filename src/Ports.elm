@@ -15,6 +15,7 @@ port module Ports exposing
     , signalLink
     , signalCancelLink
     , signalUnlink
+    , signalDiscover
     , shareImage
     , copyText
     , onSmsChanged
@@ -69,6 +70,11 @@ port markSmsRead : Encode.Value -> Cmd msg
 
 
 port sendSms : Encode.Value -> Cmd msg
+
+
+{-| Looks up whether this person (lookup key) is on Signal.
+-}
+port signalDiscover : String -> Cmd msg
 
 
 {-| Opens the file picker for the thread with this request key.

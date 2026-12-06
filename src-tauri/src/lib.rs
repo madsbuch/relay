@@ -256,6 +256,19 @@ async fn load_snapshot(
     db::load_snapshot(&mut conn, perms)
 }
 
+/// Looks up whether this person's numbers are on Signal (once; quietly, since it runs as
+/// a page opens), and returns the snapshot, with their Signal chat if they are.
+#[tauri::command]
+async fn signal_discover(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    signal: State<'_, Signal>,
+    lookup_key: String,
+) -> Result<AppSnapshotDto, String> {
+    let _ = signal.discover(Some(vec![lookup_key])).await;
+    load_snapshot(app, state).await
+}
+
 #[tauri::command]
 fn signal_status(signal: State<'_, Signal>) -> SignalStatus {
     signal.status()
@@ -621,6 +634,7 @@ pub fn run() {
             mark_sms_read,
             send_sms,
             send_mms,
+            signal_discover,
             pick_attachments,
             discard_attachment,
             request_default_sms,
