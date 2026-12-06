@@ -761,3 +761,39 @@ mod tests {
             .starts_with("data:image/svg+xml;base64,"));
     }
 }
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// Asks Signal's servers for a link code (no account needed). Needs network:
+    /// `cargo test signal_link_code -- --ignored`.
+    #[test]
+    #[ignore]
+    fn signal_link_code() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&rt, async {
+            // The same URL form the app uses, at a real path.
+            let dir = std::env::temp_dir().join(format!("relay-signal-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(STORE_FILE);
+            let store = SqliteStore::open(&format!("sqlite://{}", path.display()), OnNewIdentity::Trust)
+                .await
+                .unwrap();
+            assert!(path.exists());
+            let (tx, rx) = fut_oneshot::channel::<url::Url>();
+            let link = spawn_local(Manager::link_secondary_device(
+                store,
+                SignalServers::Production,
+                DEVICE_NAME.into(),
+                tx,
+            ));
+            let url = tokio::time::timeout(Duration::from_secs(30), rx).await.expect("timed out").expect("no url");
+            link.abort();
+            println!("link url: {}", &url.as_str()[..40.min(url.as_str().len())]);
+            assert_eq!(url.scheme(), "sgnl");
+            assert!(qr_data_url(url.as_str()).is_some());
+        });
+    }
+}
