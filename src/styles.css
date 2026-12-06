@@ -1218,6 +1218,17 @@ select {
   color: var(--text-muted);
 }
 
+.composer-chat-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.composer-chat-note .composer-note {
+  text-align: left;
+}
+
 .composer-fallback {
   display: flex;
   flex-direction: column;
@@ -1534,6 +1545,14 @@ select {
   background: #3a76f0;
 }
 
+.channel-dot.channel-whatsapp {
+  background: #25a464;
+}
+
+.channel-dot.channel-messenger {
+  background: #a33bf2;
+}
+
 .channel-dot.channel-all {
   background: linear-gradient(135deg, #2f9e6b 50%, #3a76f0 50%);
 }
@@ -1564,6 +1583,16 @@ select {
 .channel-tag.channel-sms {
   border-color: rgba(47, 158, 107, 0.45);
   color: #2f9e6b;
+}
+
+.channel-tag.channel-whatsapp {
+  border-color: rgba(37, 164, 100, 0.45);
+  color: #25a464;
+}
+
+.channel-tag.channel-messenger {
+  border-color: rgba(163, 59, 242, 0.45);
+  color: #a33bf2;
 }
 
 .signal-icon {

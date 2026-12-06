@@ -56,6 +56,9 @@ type alias Permissions =
     , notifications : Bool
     , defaultSms : Bool
     , defaultSmsApp : String
+    , chats : Bool
+    , whatsapp : Bool
+    , messenger : Bool
     }
 
 
@@ -127,6 +130,8 @@ type ThreadTarget
     = PersonThread String
     | ConversationThread Int String
     | SignalThread String
+      -- A WhatsApp or Messenger chat seen in notifications: channel, thread key.
+    | ChatThread String String
 
 
 {-| The phone's SIMs, and the one picked in Relay for texts (kept by Android: SmsSender.kt).
@@ -181,6 +186,7 @@ type alias SmsThread =
     , sending : Bool
     , attachments : List Attachment
     , attaching : Bool
+    , canReply : Bool
     }
 
 
@@ -210,6 +216,7 @@ type alias SmsThreadPage =
     , before : Maybe Int
     , messages : List SmsMessage
     , hasMore : Bool
+    , canReply : Bool
     }
 
 
@@ -298,6 +305,9 @@ emptySnapshot =
         , notifications = False
         , defaultSms = False
         , defaultSmsApp = ""
+        , chats = False
+        , whatsapp = False
+        , messenger = False
         }
     , people = []
     , tags = []
@@ -354,14 +364,17 @@ init flags =
 
 permissionsDecoder : Decoder Permissions
 permissionsDecoder =
-    Decode.map7 Permissions
-        (Decode.field "contacts" Decode.bool)
-        (Decode.field "sms" Decode.bool)
-        (Decode.field "calls" Decode.bool)
-        (optionalBool "canSend")
-        (optionalBool "notifications")
-        (optionalBool "defaultSms")
-        (Decode.oneOf [ Decode.field "defaultSmsApp" Decode.string, Decode.succeed "" ])
+    Decode.succeed Permissions
+        |> andMap (Decode.field "contacts" Decode.bool)
+        |> andMap (Decode.field "sms" Decode.bool)
+        |> andMap (Decode.field "calls" Decode.bool)
+        |> andMap (optionalBool "canSend")
+        |> andMap (optionalBool "notifications")
+        |> andMap (optionalBool "defaultSms")
+        |> andMap (Decode.oneOf [ Decode.field "defaultSmsApp" Decode.string, Decode.succeed "" ])
+        |> andMap (optionalBool "chats")
+        |> andMap (optionalBool "whatsapp")
+        |> andMap (optionalBool "messenger")
 
 
 optionalBool : String -> Decoder Bool
@@ -446,11 +459,12 @@ smsMessageDecoder =
 
 smsThreadPageDecoder : Decoder SmsThreadPage
 smsThreadPageDecoder =
-    Decode.map4 SmsThreadPage
+    Decode.map5 SmsThreadPage
         (Decode.field "request_key" Decode.string)
         (Decode.field "before" (Decode.nullable Decode.int))
         (Decode.field "messages" (Decode.list smsMessageDecoder))
         (Decode.field "has_more" Decode.bool)
+        (Decode.oneOf [ Decode.field "can_reply" Decode.bool, Decode.succeed True ])
 
 
 conversationDecoder : Decoder Conversation
@@ -559,6 +573,9 @@ type Msg
     | RemoveAttachment String
     | StartThreadWith ThreadTarget
     | OpenSignalThread String
+    | OpenChat String String
+    | OpenChatAccess
+    | OpenAppInfo
     | ToggleChannelMenu
     | SetChannelFilter String
     | ReceivedSignalStatus Encode.Value
@@ -906,6 +923,9 @@ update msg model =
             if convo.channel == "signal" then
                 openThread (SignalThread convo.threadKey) "" model
 
+            else if isChatChannel convo.channel then
+                openThread (ChatThread convo.channel convo.threadKey) "" model
+
             else
                 openThread (targetForAddress model.snapshot.people convo.threadId convo.address) "" model
 
@@ -913,15 +933,19 @@ update msg model =
             case model.shareDraft of
                 Just share ->
                     case target of
-                        SignalThread _ ->
-                            -- Relay can't send files over Signal: the text goes, the files stay.
+                        PersonThread _ ->
+                            openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
+                                |> Tuple.mapFirst (withAttachments share.attachments)
+
+                        ConversationThread _ _ ->
+                            openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
+                                |> Tuple.mapFirst (withAttachments share.attachments)
+
+                        _ ->
+                            -- Relay can't send files over Signal or chat apps: the text goes, the files stay.
                             openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
                                 |> Tuple.mapSecond
                                     (\cmd -> Cmd.batch (cmd :: List.map (.id >> Ports.discardAttachment) share.attachments))
-
-                        _ ->
-                            openThread target share.body { model | newMessageTo = Nothing, shareDraft = Nothing }
-                                |> Tuple.mapFirst (withAttachments share.attachments)
 
                 Nothing ->
                     openThread target "" { model | newMessageTo = Nothing }
@@ -1044,6 +1068,9 @@ update msg model =
                                 SignalThread key ->
                                     Just ( "", Encode.string key )
 
+                                ChatThread _ _ ->
+                                    Just ( "", Encode.null )
+
                                 _ ->
                                     replyAddress model thread |> Maybe.map (\a -> ( a, Encode.null ))
                     in
@@ -1059,6 +1086,7 @@ update msg model =
                                         [ ( "requestKey", Encode.string (threadKey thread.target) )
                                         , ( "to", Encode.string address )
                                         , ( "signalThread", signalThread )
+                                        , ( "chat", chatArgs thread.target )
                                         , ( "body", Encode.string body )
                                         , ( "attachments", Encode.list (.id >> Encode.string) thread.attachments )
                                         ]
@@ -1194,6 +1222,15 @@ update msg model =
 
         OpenSignalSettings ->
             ( { model | showSettings = True, channelMenuOpen = False }, Cmd.none )
+
+        OpenChat channel key ->
+            ( model, Ports.openChat (Encode.object [ ( "channel", Encode.string channel ), ( "threadKey", Encode.string key ) ]) )
+
+        OpenChatAccess ->
+            ( model, Ports.openChatAccess () )
+
+        OpenAppInfo ->
+            ( model, Ports.openAppInfo () )
 
 
 
@@ -1814,7 +1851,7 @@ viewPersonPage model person =
                                                     ""
 
                                                 else
-                                                    " via " ++ person.lastTouchChannel
+                                                    " via " ++ touchChannelLabel person.lastTouchChannel
                                                )
                                         )
                                     ]
@@ -2105,6 +2142,9 @@ threadKey target =
         SignalThread key ->
             "s:" ++ key
 
+        ChatThread channel key ->
+            "c:" ++ channel ++ ":" ++ key
+
 
 {-| Clear the unread count of the conversations an opened thread covers, so the
 list and the dock badge agree before the next reload.
@@ -2115,7 +2155,10 @@ markConversationsRead model target conversations =
         covers convo =
             case target of
                 SignalThread key ->
-                    convo.threadKey == key
+                    convo.channel == "signal" && convo.threadKey == key
+
+                ChatThread channel key ->
+                    convo.channel == channel && convo.threadKey == key
 
                 _ ->
                     convo.channel == "sms" && coversSms convo
@@ -2123,6 +2166,9 @@ markConversationsRead model target conversations =
         coversSms convo =
             case target of
                 SignalThread _ ->
+                    False
+
+                ChatThread _ _ ->
                     False
 
                 PersonThread key ->
@@ -2161,7 +2207,31 @@ targetArgs target =
 
 targetFields : ThreadTarget -> List ( String, Encode.Value )
 targetFields target =
+    ( "chat", chatArgs target ) :: smsTargetFields target
+
+
+{-| A WhatsApp or Messenger chat for the backend (get_chat_thread, send_chat); null otherwise.
+-}
+chatArgs : ThreadTarget -> Encode.Value
+chatArgs target =
     case target of
+        ChatThread channel key ->
+            Encode.object [ ( "channel", Encode.string channel ), ( "threadKey", Encode.string key ) ]
+
+        _ ->
+            Encode.null
+
+
+smsTargetFields : ThreadTarget -> List ( String, Encode.Value )
+smsTargetFields target =
+    case target of
+        ChatThread _ _ ->
+            [ ( "lookupKey", Encode.null )
+            , ( "threadId", Encode.null )
+            , ( "address", Encode.null )
+            , ( "signalThread", Encode.null )
+            ]
+
         PersonThread key ->
             [ ( "lookupKey", Encode.string key )
             , ( "threadId", Encode.null )
@@ -2227,6 +2297,7 @@ showThread target draft model =
                 , sending = False
                 , attachments = []
                 , attaching = False
+                , canReply = True
                 }
       }
     , requestSmsThread target Nothing
@@ -2336,6 +2407,39 @@ threadPerson model thread =
         SignalThread key ->
             signalPerson model key
 
+        ChatThread channel key ->
+            findChat model channel key |> Maybe.andThen (chatPerson model)
+
+
+{-| A WhatsApp or Messenger chat in the Messages list.
+-}
+findChat : Model -> String -> String -> Maybe Conversation
+findChat model channel key =
+    model.conversations |> List.filter (\c -> c.channel == channel && c.threadKey == key) |> List.head
+
+
+{-| Whose WhatsApp or Messenger chat this is: by number when the app gives one,
+else the one person with exactly the chat's name.
+-}
+chatPerson : Model -> Conversation -> Maybe Person
+chatPerson model convo =
+    case personForAddress model.snapshot.people convo.address of
+        Just p ->
+            Just p
+
+        Nothing ->
+            case List.filter (\p -> String.toLower p.displayName == String.toLower (String.trim convo.title)) model.snapshot.people of
+                [ p ] ->
+                    Just p
+
+                _ ->
+                    Nothing
+
+
+isChatChannel : String -> Bool
+isChatChannel channel =
+    channel == "whatsapp" || channel == "messenger"
+
 
 {-| The person whose 1:1 Signal chat this is.
 -}
@@ -2364,6 +2468,9 @@ replyAddress model thread =
 
                 SignalThread key ->
                     signalPerson model key |> Maybe.andThen (.phones >> List.head)
+
+                ChatThread _ _ ->
+                    Nothing
 
                 PersonThread key ->
                     case lastIncoming of
@@ -2437,6 +2544,16 @@ mergeSmsPage page thread =
             }
 
         Nothing ->
+            mergeLatestPage page { thread | canReply = page.canReply }
+
+
+mergeLatestPage : SmsThreadPage -> SmsThread -> SmsThread
+mergeLatestPage page thread =
+    case page.before of
+        Just _ ->
+            thread
+
+        Nothing ->
             case List.head page.messages of
                 Just firstNew ->
                     let
@@ -2486,6 +2603,14 @@ viewSmsThread model thread =
                         Nothing ->
                             ( "Signal", "" )
 
+                ( Nothing, ChatThread channel key ) ->
+                    case findChat model channel key of
+                        Just convo ->
+                            ( convo.title, convo.address )
+
+                        Nothing ->
+                            ( channelName channel, "" )
+
         reply =
             replyAddress model thread
 
@@ -2494,8 +2619,22 @@ viewSmsThread model thread =
                 SignalThread _ ->
                     "Signal"
 
+                ChatThread channel _ ->
+                    channelName channel
+
                 _ ->
                     "SMS"
+
+        isSmsTarget =
+            case thread.target of
+                PersonThread _ ->
+                    True
+
+                ConversationThread _ _ ->
+                    True
+
+                _ ->
+                    False
 
         isGroup =
             case thread.target of
@@ -2541,7 +2680,7 @@ viewSmsThread model thread =
                 ]
             ]
         , viewError model.error
-        , if not perms.sms then
+        , if not perms.sms && isSmsTarget then
             main_ [ class "scroll-body" ]
                 [ div [ class "banner-warn" ]
                     [ div []
@@ -2600,8 +2739,63 @@ viewComposer model thread reply =
                     , button [ class "link-btn", onClick OpenSignalSettings ] [ text "Link Signal" ]
                     ]
 
+        ChatThread channel key ->
+            viewChatComposer thread channel key
+
         _ ->
             viewSmsComposer model thread reply perms
+
+
+{-| WhatsApp and Messenger: Relay answers through the chat's notification while it shows;
+otherwise the chat opens in its app.
+-}
+viewChatComposer : SmsThread -> String -> String -> Html Msg
+viewChatComposer thread channel key =
+    let
+        appName =
+            channelName channel
+
+        openButton =
+            button [ class "link-btn", type_ "button", onClick (OpenChat channel key) ] [ text ("Open " ++ appName ++ " ↗") ]
+    in
+    if thread.canReply then
+        div [ class "composer-stack" ]
+            [ Html.form [ class "composer", onSubmit SendSms ]
+                [ textarea
+                    [ class "composer-input"
+                    , placeholder (appName ++ " reply")
+                    , value thread.draft
+                    , onInput SetSmsDraft
+                    , rows (composerRows thread.draft)
+                    , spellcheck True
+                    ]
+                    []
+                , button
+                    [ type_ "submit"
+                    , class "btn-primary composer-send"
+                    , disabled (thread.sending || String.isEmpty (String.trim thread.draft))
+                    ]
+                    [ text
+                        (if thread.sending then
+                            "…"
+
+                         else
+                            "Send"
+                        )
+                    ]
+                ]
+            , div [ class "composer-chat-note" ]
+                [ span [ class "composer-note" ] [ text ("Sent through " ++ appName ++ "'s notification.") ]
+                , openButton
+                ]
+            ]
+
+    else
+        div [ class "composer-fallback" ]
+            [ p [ class "composer-note" ]
+                [ text ("Relay can answer while " ++ appName ++ " shows a notification for this chat.") ]
+            , openButton
+            ]
 
 
 viewSmsComposer : Model -> SmsThread -> Maybe String -> Permissions -> Html Msg
@@ -2818,7 +3012,18 @@ viewThreadItems model threadTitle thread multiNumber =
                     )
 
                  else
-                    ( "start", div [ class "thread-start" ] [ text "Beginning of conversation" ] )
+                    ( "start"
+                    , div [ class "thread-start" ]
+                        [ text
+                            (case thread.target of
+                                ChatThread channel _ ->
+                                    "Relay has what " ++ channelName channel ++ "'s notifications showed from here"
+
+                                _ ->
+                                    "Beginning of conversation"
+                            )
+                        ]
+                    )
                ]
 
 
@@ -3388,7 +3593,7 @@ viewMessages model =
                 , button [ class "btn-primary", onClick msg ] [ text buttonText ]
                 ]
         showSms =
-            model.channelFilter /= "signal"
+            model.channelFilter == "all" || model.channelFilter == "sms"
 
         shown =
             model.conversations
@@ -3440,6 +3645,12 @@ viewMessages model =
                 , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Link Signal" ]
                 ]
 
+          else if isChatChannel model.channelFilter && not perms.chats && List.isEmpty shown then
+            div [ class "empty-card" ]
+                [ p [] [ text ("Relay reads " ++ channelName model.channelFilter ++ " from its notifications. Turn on notification access to try it.") ]
+                , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Set up" ]
+                ]
+
           else if List.isEmpty shown then
             div [ class "empty-card" ]
                 [ p []
@@ -3453,6 +3664,12 @@ viewMessages model =
 
                             ( _, "sms" ) ->
                                 "No text messages yet."
+
+                            ( _, "whatsapp" ) ->
+                                "No WhatsApp messages yet. They show up here as they arrive."
+
+                            ( _, "messenger" ) ->
+                                "No Messenger messages yet. They show up here as they arrive."
 
                             _ ->
                                 "No messages yet."
@@ -3469,7 +3686,7 @@ viewMessages model =
 -}
 messageChannels : List ( String, String )
 messageChannels =
-    [ ( "all", "All" ), ( "sms", "SMS" ), ( "signal", "Signal" ) ]
+    [ ( "all", "All" ), ( "sms", "SMS" ), ( "signal", "Signal" ), ( "whatsapp", "WhatsApp" ), ( "messenger", "Messenger" ) ]
 
 
 channelName : String -> String
@@ -3519,10 +3736,26 @@ viewChannelMenu model =
             else
                 text ""
 
+        perms =
+            model.snapshot.permissions
+
+        -- WhatsApp and Messenger are listed when installed, or once they have chats.
+        listed ( key, _ ) =
+            case key of
+                "whatsapp" ->
+                    perms.whatsapp || List.any (\c -> c.channel == key) model.conversations
+
+                "messenger" ->
+                    perms.messenger || List.any (\c -> c.channel == key) model.conversations
+
+                _ ->
+                    True
+
         option ( key, label ) =
             let
                 notLinked =
-                    key == "signal" && model.signal.state /= "linked"
+                    (key == "signal" && model.signal.state /= "linked")
+                        || (isChatChannel key && not perms.chats)
             in
             button
                 [ class
@@ -3543,7 +3776,15 @@ viewChannelMenu model =
                 [ span [ class ("channel-dot channel-" ++ key) ] []
                 , span [ class "channel-option-label" ] [ text label ]
                 , if notLinked then
-                    span [ class "person-sub" ] [ text "Link →" ]
+                    span [ class "person-sub" ]
+                        [ text
+                            (if key == "signal" then
+                                "Link →"
+
+                             else
+                                "Set up →"
+                            )
+                        ]
 
                   else
                     countBadge (unreadIn key)
@@ -3574,7 +3815,7 @@ viewChannelMenu model =
         , if model.channelMenuOpen then
             div []
                 [ div [ class "menu-backdrop", onClick ToggleChannelMenu ] []
-                , div [ class "channel-menu" ] (List.map option messageChannels)
+                , div [ class "channel-menu" ] (List.map option (List.filter listed messageChannels))
                 ]
 
           else
@@ -3637,6 +3878,9 @@ threadConversation model target =
 
         SignalThread key ->
             findConversation model key
+
+        ChatThread channel key ->
+            findChat model channel key
 
         PersonThread _ ->
             Nothing
@@ -3819,13 +4063,16 @@ viewConversationRow model convo =
             if isSignal then
                 signalPerson model convo.threadKey
 
+            else if isChatChannel convo.channel then
+                chatPerson model convo
+
             else
                 personForAddress model.snapshot.people convo.address
 
         name =
             Maybe.map .displayName person
                 |> Maybe.withDefault
-                    (if isSignal then
+                    (if convo.channel /= "sms" then
                         convo.title
 
                      else
@@ -3983,7 +4230,69 @@ viewSettingsSheet model =
                 , viewPermRow "Call Log" "Read call history & durations" perms.calls "calls"
                 ]
             , viewSignalSettings model
+            , viewChatSettings perms
             ]
+        ]
+
+
+{-| How a person was last in touch, as a name: "SMS", "WhatsApp", "call"…
+-}
+touchChannelLabel : String -> String
+touchChannelLabel channel =
+    case channel of
+        "sms" ->
+            "SMS"
+
+        "signal" ->
+            "Signal"
+
+        "whatsapp" ->
+            "WhatsApp"
+
+        "messenger" ->
+            "Messenger"
+
+        other ->
+            other
+
+
+{-| WhatsApp and Messenger, read from their notifications (an experiment): what Relay
+sees, and Android's notification access to turn it on.
+-}
+viewChatSettings : Permissions -> Html Msg
+viewChatSettings perms =
+    div [ class "section", id "chat-settings" ]
+        [ span [ class "section-label" ] [ text "WhatsApp & Messenger" ]
+        , div [ class "card person-row" ]
+            [ div [ class "person-info" ]
+                [ div [ class "person-name" ] [ text "From notifications" ]
+                , div [ class "person-sub wrap" ]
+                    [ text
+                        (if perms.chats then
+                            "On. New WhatsApp and Messenger messages appear in Messages, and count as being in touch."
+
+                         else
+                            "Relay can read WhatsApp and Messenger messages from their notifications. It reads only those two apps, and only what their notifications show."
+                        )
+                    ]
+                ]
+            , if perms.chats then
+                span [ class "pill pill-ok" ] [ text "On" ]
+
+              else
+                button [ class "btn-primary", onClick OpenChatAccess ] [ text "Turn on" ]
+            ]
+        , p [ class "person-sub wrap" ]
+            [ text "What to expect: only messages that arrive from now on, and only while their notifications are on and not muted. Chats read in the app before the notification shows are missed. Pictures show as \"Photo\". You can answer from Relay while a chat's notification is showing." ]
+        , if perms.chats then
+            button [ class "link-btn", onClick OpenChatAccess ] [ text "Notification access settings" ]
+
+          else
+            div [ class "card section" ]
+                [ p [ class "person-sub wrap" ]
+                    [ text "If Android greys out Relay and says it's a restricted setting: open Relay's App info, tap ⋮ (top right) → Allow restricted settings, then come back and turn it on." ]
+                , button [ class "link-btn", onClick OpenAppInfo ] [ text "Open App info" ]
+                ]
         ]
 
 

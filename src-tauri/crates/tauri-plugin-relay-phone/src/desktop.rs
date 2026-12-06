@@ -42,6 +42,9 @@ impl<R: Runtime> RelayPhone<R> {
             notifications: true,
             default_sms: false,
             default_sms_app: String::new(),
+            chats: false,
+            whatsapp: false,
+            messenger: false,
         })
     }
 
@@ -290,6 +293,44 @@ impl<R: Runtime> RelayPhone<R> {
     }
 
     pub async fn discard_attachment(&self, _id: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn chat_conversations(&self, _limit: u32) -> crate::Result<Vec<ChatConversation>> {
+        Ok(vec![])
+    }
+
+    pub async fn chat_thread(
+        &self,
+        _app: &str,
+        _thread_key: &str,
+        _before: Option<i64>,
+        _limit: u32,
+    ) -> crate::Result<ChatThread> {
+        Ok(ChatThread::default())
+    }
+
+    pub async fn chat_mark_read(&self, _app: &str, _thread_key: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn chat_touches(&self) -> crate::Result<Vec<ChatTouch>> {
+        Ok(vec![])
+    }
+
+    pub async fn chat_reply(&self, _app: &str, _thread_key: &str, _body: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn open_chat(&self, _app: &str, _thread_key: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn open_chat_access(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub async fn open_app_info(&self) -> crate::Result<()> {
         Ok(())
     }
 

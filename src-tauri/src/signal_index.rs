@@ -502,6 +502,7 @@ pub fn thread(
     Ok(SmsThreadDto {
         before,
         has_more,
+        can_reply: true,
         messages: rows
             .into_iter()
             .map(|(id, sender, direction, status, at, body, read)| SmsMessageDto {

@@ -5,6 +5,9 @@ port module Ports exposing
     , loadConversations
     , loadSmsThread
     , markSmsRead
+    , openAppInfo
+    , openChat
+    , openChatAccess
     , loadTimeline
     , logTouchpoint
     , onError
@@ -210,3 +213,18 @@ port onClock : (Int -> msg) -> Sub msg
 
 {-| Moves a conversation between People and Other; it stays there. -}
 port setConversationCategory : { key : String, category : String } -> Cmd msg
+
+
+{-| Opens a WhatsApp or Messenger chat in its app: { channel, threadKey }.
+-}
+port openChat : Encode.Value -> Cmd msg
+
+
+{-| Android's notification access page, for reading WhatsApp and Messenger.
+-}
+port openChatAccess : () -> Cmd msg
+
+
+{-| Relay's App info page (Android 13+: "Allow restricted settings").
+-}
+port openAppInfo : () -> Cmd msg

@@ -88,6 +88,31 @@ Limits:
 - presage and libsignal are AGPL-3.0, which applies to Relay if it's distributed.
 - Building needs `protoc` (`apt-get install protobuf-compiler`).
 
+## WhatsApp and Messenger (experiment)
+
+WhatsApp and Messenger have no API for other apps, so Relay reads their messages from
+their notifications (Settings → WhatsApp & Messenger → **Turn on**, which opens
+Android's notification access). `ChatListener` reads only `com.whatsapp`,
+`com.whatsapp.w4b`, `com.facebook.orca` and `com.facebook.mlite`; it changes and
+dismisses nothing. Messages go to `relay_chats.db` (`ChatStore`), natively, since the
+listener runs whether or not Relay is open. Then Relay:
+
+- lists the chats in Messages, under WhatsApp and Messenger in the channel menu;
+- shows each chat as a thread (in groups, with who wrote each message);
+- answers through the notification's Reply button while the chat's notification is
+  showing, and otherwise opens the chat in its app;
+- counts one-to-one chats as touches: WhatsApp by the number in the chat id, Messenger
+  by name (only if exactly one person has that name).
+
+What it can't do:
+
+- It only sees what notifications show: messages from when access was turned on, in
+  chats that aren't muted, and not ones read in the app before the notification
+  appeared. Pictures and other media show as "📷 Photo" or the app's own text.
+- A chat counts as read when its notification goes away.
+- Android 13+ blocks notification access for apps installed outside an app store
+  ("restricted setting"). App info → ⋮ → **Allow restricted settings** unblocks it.
+
 ## Local Development
 
 ```bash

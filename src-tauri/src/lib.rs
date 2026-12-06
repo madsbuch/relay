@@ -56,9 +56,25 @@ async fn sync_and_snapshot(
         vec![]
     };
 
+    // WhatsApp and Messenger chats: by number when the chat has one, else by name.
+    let mut touches = touches;
+    let mut named_touches = vec![];
+    for t in phone.chat_touches().await.unwrap_or_default() {
+        match db::phone_suffix(&t.phone) {
+            Some(phone_suffix) => touches.push(tauri_plugin_relay_phone::models::PhoneTouch {
+                phone_suffix,
+                at: t.at,
+                channel: t.channel,
+            }),
+            None if !t.name.trim().is_empty() => named_touches.push((t.name, t.at, t.channel)),
+            None => {}
+        }
+    }
+
     let mut conn = lock_db(state)?;
     if !contacts.is_empty() {
         db::sync_device_data(&mut conn, &contacts, &touches)?;
+        db::record_named_touches(&mut conn, &named_touches)?;
     }
     db::load_snapshot(&mut conn, perms)
 }
@@ -152,6 +168,7 @@ async fn get_sms_thread(
             })
             .collect(),
         has_more: thread.has_more,
+        can_reply: true,
     })
 }
 
@@ -205,6 +222,27 @@ async fn list_conversations(
         })
         .collect();
     all.extend(signal);
+    all.extend(
+        app.relay_phone()
+            .chat_conversations(CONVERSATION_LIMIT)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| ConversationDto {
+                category_key: format!("{}:{}", c.app, c.thread_key),
+                channel: c.app,
+                thread_id: 0,
+                thread_key: c.thread_key,
+                title: c.title,
+                address: c.phone,
+                at: c.at,
+                status: if c.direction == "outgoing" { "sent" } else { "received" }.into(),
+                direction: c.direction,
+                snippet: c.snippet,
+                unread: c.unread,
+                category: categories::PEOPLE.into(),
+            }),
+    );
     for convo in &mut all {
         if let Some(category) = moved.get(&convo.category_key) {
             convo.category = category.clone();
@@ -340,6 +378,75 @@ async fn mark_signal_read(state: State<'_, AppState>, thread_key: String) -> Res
 #[tauri::command]
 async fn send_signal(signal: State<'_, Signal>, thread_key: String, body: String) -> Result<(), String> {
     signal.send_message(thread_key, body).await
+}
+
+/// A page of a WhatsApp or Messenger chat, as seen in its notifications.
+#[tauri::command]
+async fn get_chat_thread(
+    app: AppHandle,
+    channel: String,
+    thread_key: String,
+    before: Option<i64>,
+) -> Result<SmsThreadDto, String> {
+    let thread = app
+        .relay_phone()
+        .chat_thread(&channel, &thread_key, before, SMS_THREAD_PAGE)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(SmsThreadDto {
+        before,
+        messages: thread
+            .messages
+            .into_iter()
+            .map(|m| SmsMessageDto {
+                id: m.id,
+                address: m.address,
+                direction: m.direction,
+                status: m.status,
+                at: m.at,
+                body: m.body,
+                read: m.read,
+                images: m.images,
+            })
+            .collect(),
+        has_more: thread.has_more,
+        can_reply: thread.can_reply,
+    })
+}
+
+#[tauri::command]
+async fn mark_chat_read(app: AppHandle, channel: String, thread_key: String) -> Result<(), String> {
+    app.relay_phone()
+        .chat_mark_read(&channel, &thread_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Answers a WhatsApp or Messenger chat through its notification's Reply button.
+#[tauri::command]
+async fn send_chat(app: AppHandle, channel: String, thread_key: String, body: String) -> Result<(), String> {
+    app.relay_phone()
+        .chat_reply(&channel, &thread_key, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_chat(app: AppHandle, channel: String, thread_key: String) -> Result<(), String> {
+    app.relay_phone()
+        .open_chat(&channel, &thread_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_chat_access(app: AppHandle) -> Result<(), String> {
+    app.relay_phone().open_chat_access().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_app_info(app: AppHandle) -> Result<(), String> {
+    app.relay_phone().open_app_info().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -622,6 +729,12 @@ pub fn run() {
             get_signal_thread,
             mark_signal_read,
             send_signal,
+            get_chat_thread,
+            mark_chat_read,
+            send_chat,
+            open_chat,
+            open_chat_access,
+            open_app_info,
             share_image,
             set_agenda,
             list_sims,

@@ -108,6 +108,62 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn chat_conversations(&self, limit: u32) -> crate::Result<Vec<ChatConversation>> {
+        let resp: ChatConversationsResponse =
+            self.call("chatConversations", json!({ "limit": limit })).await?;
+        Ok(resp.conversations)
+    }
+
+    pub async fn chat_thread(
+        &self,
+        app: &str,
+        thread_key: &str,
+        before: Option<i64>,
+        limit: u32,
+    ) -> crate::Result<ChatThread> {
+        self.call(
+            "chatThread",
+            json!({ "app": app, "threadKey": thread_key, "before": before, "limit": limit }),
+        )
+        .await
+    }
+
+    pub async fn chat_mark_read(&self, app: &str, thread_key: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("chatMarkRead", json!({ "app": app, "threadKey": thread_key }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn chat_touches(&self) -> crate::Result<Vec<ChatTouch>> {
+        let resp: ChatTouchesResponse = self.call("chatTouches", ()).await?;
+        Ok(resp.touches)
+    }
+
+    pub async fn chat_reply(&self, app: &str, thread_key: &str, body: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("chatReply", json!({ "app": app, "threadKey": thread_key, "body": body }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn open_chat(&self, app: &str, thread_key: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("openChat", json!({ "app": app, "threadKey": thread_key }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn open_chat_access(&self) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("openChatAccess", ()).await?;
+        Ok(())
+    }
+
+    pub async fn open_app_info(&self) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("openAppInfo", ()).await?;
+        Ok(())
+    }
+
     pub async fn request_default_sms(&self) -> crate::Result<PermissionStatus> {
         self.call("requestDefaultSms", ()).await
     }

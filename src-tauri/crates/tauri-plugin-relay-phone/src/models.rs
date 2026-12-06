@@ -17,6 +17,13 @@ pub struct PermissionStatus {
     /// The app Android's telephony names as the default SMS app ("" when none).
     #[serde(default)]
     pub default_sms_app: String,
+    /// Notification access, through which Relay reads WhatsApp and Messenger chats.
+    #[serde(default)]
+    pub chats: bool,
+    #[serde(default)]
+    pub whatsapp: bool,
+    #[serde(default)]
+    pub messenger: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,4 +170,59 @@ pub struct AttachmentsResponse {
 pub struct LaunchRequestResponse {
     #[serde(default)]
     pub request: Option<LaunchRequest>,
+}
+
+/// The latest message of a WhatsApp or Messenger chat, as seen in its notifications.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatConversation {
+    /// "whatsapp" | "messenger"
+    pub app: String,
+    pub thread_key: String,
+    pub title: String,
+    /// The chat's number, when the app gives it (WhatsApp one-to-one chats).
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub is_group: bool,
+    pub direction: String,
+    pub at: i64,
+    pub snippet: String,
+    #[serde(default)]
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatConversationsResponse {
+    pub conversations: Vec<ChatConversation>,
+}
+
+/// A page of a chat, shaped like an SMS thread (`address` names the sender).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatThread {
+    pub messages: Vec<SmsMessage>,
+    pub has_more: bool,
+    /// The chat's notification is showing, so Relay can answer through it.
+    #[serde(default)]
+    pub can_reply: bool,
+}
+
+/// The latest message of a one-to-one chat: a touch with whoever has that number or name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTouch {
+    pub channel: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub phone: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTouchesResponse {
+    pub touches: Vec<ChatTouch>,
 }

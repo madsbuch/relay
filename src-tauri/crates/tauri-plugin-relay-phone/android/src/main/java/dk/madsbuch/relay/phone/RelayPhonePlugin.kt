@@ -105,6 +105,27 @@ class AttachmentArgs {
 }
 
 @InvokeArg
+class ChatArgs {
+    lateinit var app: String
+    lateinit var threadKey: String
+}
+
+@InvokeArg
+class ChatThreadArgs {
+    lateinit var app: String
+    lateinit var threadKey: String
+    var before: Long? = null
+    var limit: Int = 150
+}
+
+@InvokeArg
+class ChatReplyArgs {
+    lateinit var app: String
+    lateinit var threadKey: String
+    lateinit var body: String
+}
+
+@InvokeArg
 class SystemBarsArgs {
     var dark: Boolean = true
     var color: String = "#030404"
@@ -161,6 +182,9 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         .put("notifications", notificationsAllowed())
         .put("defaultSms", SmsStore.isDefaultSmsApp(activity))
         .put("defaultSmsApp", SmsStore.defaultSmsAppName(activity))
+        .put("chats", ChatListener.hasAccess(activity))
+        .put("whatsapp", ChatListener.installed(activity, "whatsapp"))
+        .put("messenger", ChatListener.installed(activity, "messenger"))
 
     override fun load(webView: WebView) {
         RelayEvents.attach(webView)
@@ -475,6 +499,112 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @ActivityCallback
     private fun onDefaultSmsResult(invoke: Invoke, @Suppress("UNUSED_PARAMETER") result: ActivityResult) {
         invoke.resolve(permissionsObject())
+    }
+
+    /** WhatsApp and Messenger chats Relay has seen in notifications, newest first. */
+    @Command
+    fun chatConversations(invoke: Invoke) {
+        val args = invoke.parseArgs(ConversationsArgs::class.java)
+        background.execute {
+            try {
+                invoke.resolve(JSObject().put("conversations", ChatStore.get(activity).conversations(args.limit.coerceIn(1, 2000))))
+            } catch (e: Exception) {
+                invoke.reject("Failed to read chats: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun chatThread(invoke: Invoke) {
+        val args = invoke.parseArgs(ChatThreadArgs::class.java)
+        background.execute {
+            try {
+                val page = ChatStore.get(activity).thread(args.app, args.threadKey, args.before, args.limit.coerceIn(1, 500))
+                invoke.resolve(page.put("canReply", ChatListener.canReply(args.app, args.threadKey)))
+            } catch (e: Exception) {
+                invoke.reject("Failed to read chat: ${e.message}")
+            }
+        }
+    }
+
+    @Command
+    fun chatMarkRead(invoke: Invoke) {
+        val args = invoke.parseArgs(ChatArgs::class.java)
+        background.execute {
+            ChatStore.get(activity).markRead(args.app, args.threadKey)
+            invoke.resolve()
+        }
+    }
+
+    /** The latest message of each one-to-one chat, for "last in touch". */
+    @Command
+    fun chatTouches(invoke: Invoke) {
+        background.execute {
+            try {
+                invoke.resolve(JSObject().put("touches", ChatStore.get(activity).touches()))
+            } catch (e: Exception) {
+                invoke.reject("Failed to read chats: ${e.message}")
+            }
+        }
+    }
+
+    /** Answers through the chat's notification, while it's showing. */
+    @Command
+    fun chatReply(invoke: Invoke) {
+        val args = invoke.parseArgs(ChatReplyArgs::class.java)
+        val body = args.body.trim()
+        if (body.isEmpty()) {
+            invoke.reject("Nothing to send")
+            return
+        }
+        background.execute {
+            try {
+                ChatListener.reply(activity, args.app, args.threadKey, body)
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Couldn't send")
+            }
+        }
+    }
+
+    @Command
+    fun openChat(invoke: Invoke) {
+        val args = invoke.parseArgs(ChatArgs::class.java)
+        try {
+            ChatListener.open(activity, args.app, args.threadKey)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Couldn't open the chat")
+        }
+    }
+
+    /** Android's notification access page for Relay. */
+    @Command
+    fun openChatAccess(invoke: Invoke) {
+        try {
+            activity.startActivity(ChatListener.accessSettingsIntent(activity))
+            invoke.resolve()
+        } catch (_: Exception) {
+            try {
+                activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("Could not open settings: ${e.message}")
+            }
+        }
+    }
+
+    /** Relay's App info page, where Android 13+ hides "Allow restricted settings". */
+    @Command
+    fun openAppInfo(invoke: Invoke) {
+        try {
+            activity.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
+            )
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Could not open settings: ${e.message}")
+        }
     }
 
     /** Android stops showing the role dialog after it is declined twice; settings always work. */

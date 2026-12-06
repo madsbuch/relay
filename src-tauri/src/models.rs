@@ -175,11 +175,11 @@ pub struct SmsMessageDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationDto {
-    /// "sms" or "signal".
+    /// "sms", "signal", "whatsapp" or "messenger".
     pub channel: String,
     /// Android's SMS thread id (0 for Signal).
     pub thread_id: i64,
-    /// Signal's thread key ("" for SMS).
+    /// Signal's, WhatsApp's or Messenger's thread key ("" for SMS).
     pub thread_key: String,
     /// Signal's name for the chat ("" for SMS, which the UI names from contacts).
     pub title: String,
@@ -209,6 +209,8 @@ pub struct SmsThreadDto {
     /// Oldest first.
     pub messages: Vec<SmsMessageDto>,
     pub has_more: bool,
+    /// Relay can answer here (WhatsApp and Messenger only while the chat's notification shows).
+    pub can_reply: bool,
 }
 
 #[derive(Debug, Deserialize)]

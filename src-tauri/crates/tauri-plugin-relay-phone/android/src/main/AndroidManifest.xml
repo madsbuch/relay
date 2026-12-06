@@ -103,6 +103,18 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- WhatsApp and Messenger: their messages, read from their notifications once the
+             user grants notification access (ChatListener ignores every other app). -->
+        <service
+            android:name="dk.madsbuch.relay.phone.ChatListener"
+            android:exported="true"
+            android:label="Relay: WhatsApp and Messenger"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Sent/failed results for picture messages (MMS) Relay sends. Internal only. -->
         <receiver
             android:name="dk.madsbuch.relay.phone.MmsSentReceiver"

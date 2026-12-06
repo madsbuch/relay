@@ -105,6 +105,38 @@ pub fn open_in_memory() -> DbResult<SqliteConnection> {
     Ok(conn)
 }
 
+/// Touches known only by the name a chat app shows (Messenger): they count for the one
+/// person with exactly that name, if there is just one.
+pub fn record_named_touches(conn: &mut SqliteConnection, touches: &[(String, i64, String)]) -> DbResult<()> {
+    if touches.is_empty() {
+        return Ok(());
+    }
+    let rows = people::table
+        .select((people::lookup_key, people::display_name, people::last_touch_at))
+        .load::<(String, String, Option<i64>)>(conn)
+        .map_err(err)?;
+    let mut by_name: HashMap<String, Vec<(String, Option<i64>)>> = HashMap::new();
+    for (key, name, last) in rows {
+        by_name.entry(name.trim().to_lowercase()).or_default().push((key, last));
+    }
+    for (name, at, channel) in touches {
+        let Some(people) = by_name.get_mut(&name.trim().to_lowercase()) else { continue };
+        if people.len() != 1 {
+            continue;
+        }
+        let (key, last) = &mut people[0];
+        if last.is_some_and(|l| l >= *at) {
+            continue;
+        }
+        diesel::update(people::table.find(key.as_str()))
+            .set((people::last_touch_at.eq(Some(*at)), people::last_touch_channel.eq(Some(channel.as_str()))))
+            .execute(conn)
+            .map_err(err)?;
+        *last = Some(*at);
+    }
+    Ok(())
+}
+
 /// Mirror device contacts and latest phone channel touches into SQLite without overwriting
 /// user-managed Relay fields (check-in cadence, personal notes, tags, reminders).
 pub fn sync_device_data(
@@ -548,6 +580,47 @@ pub fn toggle_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_touches_by_name_need_a_unique_match() {
+        let mut conn = open_in_memory().expect("open in-memory db");
+        let now = now_ms();
+        let contact = |key: &str, name: &str| DeviceContact {
+            lookup_key: key.into(),
+            name: name.into(),
+            given_name: None,
+            family_name: None,
+            phones: vec![],
+            emails: vec![],
+            company: None,
+            job_title: None,
+            note: None,
+        };
+        let contacts = vec![contact("a", "Kristine Gye"), contact("b", "Sam"), contact("c", "sam")];
+        sync_device_data(&mut conn, &contacts, &[]).expect("sync");
+        record_named_touches(
+            &mut conn,
+            &[
+                ("kristine gye ".into(), now - DAY_MS, "messenger".into()),
+                ("Sam".into(), now, "messenger".into()),
+            ],
+        )
+        .expect("touches");
+        let touched: Vec<(String, Option<i64>, Option<String>)> = people::table
+            .select((people::lookup_key, people::last_touch_at, people::last_touch_channel))
+            .order(people::lookup_key)
+            .load(&mut conn)
+            .expect("load");
+        assert_eq!(touched[0], ("a".into(), Some(now - DAY_MS), Some("messenger".into())));
+        // Two people called Sam: neither is assumed.
+        assert_eq!(touched[1].1, None);
+        assert_eq!(touched[2].1, None);
+
+        // A later contacts sync keeps the touch.
+        sync_device_data(&mut conn, &contacts, &[]).expect("sync again");
+        let kept: Option<i64> = people::table.find("a").select(people::last_touch_at).first(&mut conn).expect("a");
+        assert_eq!(kept, Some(now - DAY_MS));
+    }
 
     #[test]
     fn sync_checkins_tags_touchpoints_and_reminders() {

@@ -166,9 +166,11 @@ function errorText(err) {
 }
 
 app.ports.loadSmsThread.subscribe(
-  async ({ requestKey, lookupKey, threadId, address, signalThread, before }) => {
+  async ({ requestKey, lookupKey, threadId, address, signalThread, chat, before }) => {
     try {
-      const thread = signalThread
+      const thread = chat
+        ? await invoke("get_chat_thread", { channel: chat.channel, threadKey: chat.threadKey, before })
+        : signalThread
         ? await invoke("get_signal_thread", { threadKey: signalThread, before })
         : await invoke("get_sms_thread", { lookupKey, threadId, address, before });
       for (const m of thread.messages) m.at_local = localMs(m.at);
@@ -194,8 +196,10 @@ app.ports.loadConversations.subscribe(async () => {
   }
 });
 
-app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, signalThread }) => {
-  if (signalThread) {
+app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, signalThread, chat }) => {
+  if (chat) {
+    callVoid("mark_chat_read", { channel: chat.channel, threadKey: chat.threadKey });
+  } else if (signalThread) {
     callVoid("mark_signal_read", { threadKey: signalThread });
   } else {
     callVoid("mark_sms_read", { lookupKey, threadId, address });
@@ -221,9 +225,12 @@ app.ports.setSmsSim.subscribe(async (id) => {
   refreshSims();
 });
 
-app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, body, attachments }) => {
+app.ports.sendSms.subscribe(async ({ requestKey, to, signalThread, chat, body, attachments }) => {
   try {
-    if (signalThread) {
+    if (chat) {
+      // WhatsApp or Messenger: through the chat's notification.
+      await invoke("send_chat", { channel: chat.channel, threadKey: chat.threadKey, body });
+    } else if (signalThread) {
       await invoke("send_signal", { threadKey: signalThread, body });
     } else if (attachments && attachments.length > 0) {
       // A picture message (MMS): files plus the text, if any.
@@ -264,6 +271,18 @@ app.ports.requestDefaultSms.subscribe(() => {
 
 app.ports.openDefaultAppsSettings.subscribe(() => {
   callVoid("open_default_apps_settings");
+});
+
+app.ports.openChat.subscribe(({ channel, threadKey }) => {
+  invoke("open_chat", { channel, threadKey }).catch((err) => app.ports.onError.send(errorText(err)));
+});
+
+app.ports.openChatAccess.subscribe(() => {
+  callVoid("open_chat_access");
+});
+
+app.ports.openAppInfo.subscribe(() => {
+  callVoid("open_app_info");
 });
 
 // Native side: texts arrived, were sent or failed.
