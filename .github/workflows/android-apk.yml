@@ -45,6 +45,10 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.0.12674087" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.12674087" >> "$GITHUB_ENV"
 
+      - name: Install protoc
+        # libsignal (Signal support) generates its protobuf code at build time.
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
