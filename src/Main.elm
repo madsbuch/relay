@@ -1811,15 +1811,7 @@ viewPersonPage model person =
                         ]
                     ]
                 ]
-            , div
-                [ class
-                    (if person.signalThread /= Nothing then
-                        "action-grid action-grid-5"
-
-                     else
-                        "action-grid"
-                    )
-                ]
+            , div [ class "action-grid action-grid-5" ]
                 [ button
                     [ class "action-tile"
                     , disabled (primaryPhone == Nothing)
@@ -1844,15 +1836,15 @@ viewPersonPage model person =
                     [ span [ class "action-tile-icon" ] [ text "✉" ]
                     , span [] [ text "Email" ]
                     ]
-                , case person.signalThread of
-                    Just key ->
-                        button [ class "action-tile", onClick (OpenSignalThread key) ]
-                            [ span [ class "action-tile-icon signal-icon" ] [ text "◉" ]
-                            , span [] [ text "Signal" ]
-                            ]
-
-                    Nothing ->
-                        text ""
+                , -- Like Email: always there, greyed out when Relay knows no Signal chat with them.
+                  button
+                    [ class "action-tile"
+                    , disabled (person.signalThread == Nothing)
+                    , onClick (OpenSignalThread (Maybe.withDefault "" person.signalThread))
+                    ]
+                    [ span [ class "action-tile-icon signal-icon" ] [ text "◉" ]
+                    , span [] [ text "Signal" ]
+                    ]
                 , button [ class "action-tile", onClick ToggleLogForm ]
                     [ span [ class "action-tile-icon" ] [ text "+" ]
                     , span [] [ text "Log" ]
