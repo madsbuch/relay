@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -218,10 +218,118 @@ pub fn sync_device_data(
                     .execute(tx)?;
             }
         }
-        Ok(())
+        adopt_orphans(tx, contacts)
     })
     .map_err(err)?;
 
+    Ok(())
+}
+
+/// Android can give a contact a new lookup key (after a merge or an account sync), which
+/// leaves the row under the old key behind: no longer on the phone, so never touched again.
+/// Such a row's Relay fields (check-in cadence, note, tags, reminders, touchpoints) move to
+/// the contact that now has its number, or its email, and the row goes. A leftover row with
+/// nothing of the user's on it goes too; one with Relay fields and no clear successor stays.
+fn adopt_orphans(tx: &mut SqliteConnection, contacts: &[DeviceContact]) -> QueryResult<()> {
+    let on_device: HashSet<&str> = contacts.iter().map(|c| c.lookup_key.as_str()).collect();
+    let mut by_phone: HashMap<String, Vec<&DeviceContact>> = HashMap::new();
+    let mut by_email: HashMap<String, Vec<&DeviceContact>> = HashMap::new();
+    for c in contacts {
+        for sfx in c.phones.iter().filter_map(|p| phone_suffix(p)) {
+            by_phone.entry(sfx).or_default().push(c);
+        }
+        for email in &c.emails {
+            by_email.entry(email.trim().to_lowercase()).or_default().push(c);
+        }
+    }
+
+    let rows = people::table.select(PersonRow::as_select()).load(tx)?;
+    for orphan in rows.iter().filter(|r| !on_device.contains(r.lookup_key.as_str())) {
+        let phones: Vec<String> = serde_json::from_str(&orphan.phones_json).unwrap_or_default();
+        let emails: Vec<String> = serde_json::from_str(&orphan.emails_json).unwrap_or_default();
+        let mut candidates: Vec<&DeviceContact> = phones
+            .iter()
+            .filter_map(|p| phone_suffix(p))
+            .filter_map(|sfx| by_phone.get(&sfx))
+            .flatten()
+            .copied()
+            .collect();
+        if candidates.is_empty() {
+            candidates = emails
+                .iter()
+                .filter_map(|e| by_email.get(&e.trim().to_lowercase()))
+                .flatten()
+                .copied()
+                .collect();
+        }
+        candidates.sort_by(|a, b| a.lookup_key.cmp(&b.lookup_key));
+        candidates.dedup_by(|a, b| a.lookup_key == b.lookup_key);
+        if candidates.len() > 1 {
+            // A shared number (a household, a switchboard): the name decides.
+            let name = orphan.display_name.trim().to_lowercase();
+            candidates.retain(|c| c.name.trim().to_lowercase() == name);
+        }
+
+        let old = orphan.lookup_key.as_str();
+        if let [successor] = candidates[..] {
+            let new = successor.lookup_key.as_str();
+            let (days, note, last_at, last_ch) = people::table
+                .find(new)
+                .select((
+                    people::checkin_days,
+                    people::personal_note,
+                    people::last_touch_at,
+                    people::last_touch_channel,
+                ))
+                .first::<(Option<i32>, String, Option<i64>, Option<String>)>(tx)?;
+            let theirs = orphan.personal_note.trim();
+            let note = if note.trim().is_empty() {
+                orphan.personal_note.clone()
+            } else if theirs.is_empty() || note.contains(theirs) {
+                note
+            } else {
+                format!("{note}\n\n{theirs}")
+            };
+            let (last_at, last_ch) = if orphan.last_touch_at > last_at {
+                (orphan.last_touch_at, orphan.last_touch_channel.clone())
+            } else {
+                (last_at, last_ch)
+            };
+            diesel::update(people::table.find(new))
+                .set((
+                    people::checkin_days.eq(days.or(orphan.checkin_days)),
+                    people::personal_note.eq(note),
+                    people::last_touch_at.eq(last_at),
+                    people::last_touch_channel.eq(last_ch),
+                ))
+                .execute(tx)?;
+            let tag_ids = person_tags::table
+                .filter(person_tags::lookup_key.eq(old))
+                .select(person_tags::tag_id)
+                .load::<i32>(tx)?;
+            for tag_id in tag_ids {
+                diesel::insert_or_ignore_into(person_tags::table)
+                    .values((person_tags::lookup_key.eq(new), person_tags::tag_id.eq(tag_id)))
+                    .execute(tx)?;
+            }
+            diesel::update(reminders::table.filter(reminders::lookup_key.eq(old)))
+                .set(reminders::lookup_key.eq(new))
+                .execute(tx)?;
+            diesel::update(touchpoints::table.filter(touchpoints::lookup_key.eq(old)))
+                .set(touchpoints::lookup_key.eq(new))
+                .execute(tx)?;
+        } else {
+            let tagged: i64 = person_tags::table.filter(person_tags::lookup_key.eq(old)).count().get_result(tx)?;
+            let reminded: i64 = reminders::table.filter(reminders::lookup_key.eq(old)).count().get_result(tx)?;
+            let logged: i64 = touchpoints::table.filter(touchpoints::lookup_key.eq(old)).count().get_result(tx)?;
+            let kept = orphan.checkin_days.is_some() || !orphan.personal_note.trim().is_empty();
+            if kept || tagged + reminded + logged > 0 {
+                continue;
+            }
+        }
+        diesel::delete(person_tags::table.filter(person_tags::lookup_key.eq(old))).execute(tx)?;
+        diesel::delete(people::table.find(old)).execute(tx)?;
+    }
     Ok(())
 }
 
@@ -626,6 +734,56 @@ mod tests {
         sync_device_data(&mut conn, &contacts, &[]).expect("sync again");
         let kept: Option<i64> = people::table.find("a").select(people::last_touch_at).first(&mut conn).expect("a");
         assert_eq!(kept, Some(now - DAY_MS));
+    }
+
+    #[test]
+    fn a_contact_with_a_new_lookup_key_adopts_its_old_rows() {
+        let mut conn = open_in_memory().expect("open in-memory db");
+        let now = now_ms();
+        let contact = |key: &str, name: &str, phone: &str| DeviceContact {
+            lookup_key: key.into(),
+            name: name.into(),
+            given_name: None,
+            family_name: None,
+            phones: vec![phone.into()],
+            emails: vec![],
+            company: None,
+            job_title: None,
+            note: None,
+        };
+        let touch = |at: i64| PhoneTouch { phone_suffix: "1620004".into(), at, channel: "sms".into() };
+
+        // Thomas under his first key, last heard from long ago; and two people Relay knows
+        // who then leave the phone: one with a note, one with nothing.
+        let before = vec![
+            contact("old", "thomas", "31 62 00 04"),
+            contact("noted", "Gone", "+45 11 11 11 11"),
+            contact("bare", "Gone too", "+45 22 22 22 22"),
+        ];
+        sync_device_data(&mut conn, &before, &[touch(now - 100 * DAY_MS)]).expect("sync");
+        set_checkin(&mut conn, "old", Some(30)).expect("checkin");
+        add_tag(&mut conn, "old", "Friends").expect("tag");
+        save_note(&mut conn, "old", "New job").expect("note");
+        save_note(&mut conn, "noted", "Keep me").expect("note");
+        create_reminder(
+            &mut conn,
+            &CreateReminderInput { lookup_key: Some("old".into()), title: "Call".into(), due_at: "2026-12-20".into() },
+        )
+        .expect("reminder");
+
+        // Android renames his key; a text goes out today.
+        let after = vec![contact("new", "thomas", "+4531620004")];
+        sync_device_data(&mut conn, &after, &[touch(now)]).expect("sync after the key changed");
+
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("snapshot");
+        let keys: Vec<&str> = snap.people.iter().map(|p| p.lookup_key.as_str()).collect();
+        assert_eq!(keys, vec!["noted", "new"]);
+        let thomas = &snap.people[1];
+        assert_eq!(thomas.checkin_days, Some(30));
+        assert_eq!(thomas.last_touch_at, Some(now));
+        assert_eq!(thomas.personal_note, "New job");
+        assert_eq!(thomas.tags, vec!["Friends".to_string()]);
+        assert_eq!(snap.reminders[0].lookup_key.as_deref(), Some("new"));
     }
 
     #[test]
