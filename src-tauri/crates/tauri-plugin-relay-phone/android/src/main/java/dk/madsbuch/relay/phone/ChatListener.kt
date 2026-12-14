@@ -141,11 +141,24 @@ class ChatListener : NotificationListenerService() {
             }
             val store = ChatStore.get(context)
             val pkg = store.packageOf(app, key) ?: installedPackage(context, app)
-            val digits =
-                if (phone.isNotBlank()) internationalDigits(context, phone)
-                else store.phoneOf(app, key).filter { it.isDigit() }
+            val digits = when {
+                phone.isBlank() -> store.phoneOf(app, key).filter { it.isDigit() }
+                app == "whatsapp" -> internationalDigits(context, phone)
+                else -> phone.filter { it.isDigit() }
+            }
             if (app == "whatsapp" && digits.isNotEmpty()) {
                 val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    context.startActivity(view)
+                    return
+                } catch (_: Exception) {
+                }
+            }
+            // Relay's Messenger log passes the other person's Facebook id for a 1:1 chat.
+            if (app == "messenger" && digits.isNotEmpty()) {
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://m.me/$digits"))
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {

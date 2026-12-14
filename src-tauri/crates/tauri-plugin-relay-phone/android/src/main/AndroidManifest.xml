@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Brings the to-do notification back after a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Keeps Relay awake while Signal or WhatsApp links (SignalLinkService). -->
+    <!-- Keeps Relay awake while Signal or WhatsApp links, or Messenger connects (SignalLinkService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
@@ -87,6 +87,13 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- Facebook's login page, for the Messenger log. Internal only. -->
+        <activity
+            android:name="dk.madsbuch.relay.phone.FacebookLoginActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
         <service
             android:name="dk.madsbuch.relay.phone.RespondViaMessageService"

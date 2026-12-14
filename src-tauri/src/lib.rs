@@ -8,6 +8,8 @@ mod signal;
 mod signal_index;
 mod whatsapp;
 mod whatsapp_index;
+mod messenger;
+mod messenger_index;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,6 +19,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_relay_phone::RelayPhoneExt;
 
 use crate::signal::{Signal, SignalStatus};
+use crate::messenger::{Messenger, MessengerStatus};
 use crate::whatsapp::{WhatsApp, WhatsAppStatus};
 
 use crate::models::{
@@ -52,6 +55,18 @@ fn whatsapp_logged(app: &AppHandle, state: &State<'_, AppState>) -> bool {
     lock_db(state)
         .ok()
         .and_then(|mut conn| whatsapp_index::has_messages(&mut conn).ok())
+        .unwrap_or(false)
+}
+
+/// Messenger chats come from Relay's own log (the Facebook session) once logged in or
+/// holding messages; until then, from the notification reader.
+fn messenger_logged(app: &AppHandle, state: &State<'_, AppState>) -> bool {
+    if app.state::<Messenger>().is_on() {
+        return true;
+    }
+    lock_db(state)
+        .ok()
+        .and_then(|mut conn| messenger_index::has_messages(&mut conn).ok())
         .unwrap_or(false)
 }
 
@@ -97,6 +112,10 @@ async fn sync_and_snapshot(
                 channel: "whatsapp".into(),
             });
         }
+    }
+    // Messenger, from the session's log: 1:1 chats by the person's name.
+    for (name, at) in messenger_index::touches(&mut conn)? {
+        named_touches.push((name, at, "messenger".into()));
     }
     if !contacts.is_empty() {
         db::sync_device_data(&mut conn, &contacts, &touches)?;
@@ -256,6 +275,14 @@ async fn list_conversations(
         let mut conn = lock_db(&state)?;
         all.extend(whatsapp_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?);
     }
+    let messenger_logged = messenger_logged(&app, &state);
+    if messenger_logged {
+        let mut conn = lock_db(&state)?;
+        all.extend(messenger_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?);
+    }
+    // The logs have every message of their app; the notification reader's copies would
+    // show each chat twice.
+    let from_log = |app: &str| (logged && app == "whatsapp") || (messenger_logged && app == "messenger");
     let chats = app
         .relay_phone()
         .chat_conversations(CONVERSATION_LIMIT)
@@ -265,15 +292,13 @@ async fn list_conversations(
     // WhatsApp log sees both sides, so it needs none).
     let opened: HashMap<String, i64> = chats
         .iter()
-        .filter(|c| !(logged && c.app == "whatsapp"))
+        .filter(|c| !from_log(&c.app))
         .map(|c| (format!("{}:{}", c.app, c.thread_key), c.opened_at))
         .collect();
     all.extend(
         chats
             .into_iter()
-            // The log has every WhatsApp message; the notification reader's copies would
-            // show each chat twice.
-            .filter(|c| !(logged && c.app == "whatsapp"))
+            .filter(|c| !from_log(&c.app))
             .map(|c| ConversationDto {
                 is_group: c.is_group,
                 reply_due_at: None,
@@ -396,6 +421,44 @@ async fn signal_unlink(signal: State<'_, Signal>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn messenger_status(messenger: State<'_, Messenger>) -> MessengerStatus {
+    messenger.status()
+}
+
+/// Opens Facebook's login page (Android), then reads Messenger with that session.
+#[tauri::command]
+async fn messenger_login(app: AppHandle, messenger: State<'_, Messenger>) -> Result<(), String> {
+    messenger.set_logging_in();
+    // Log in again from scratch when the old session failed.
+    let fresh = messenger.status().error.is_some();
+    match app.relay_phone().facebook_login(fresh).await {
+        Ok(cookies) => messenger.login(cookies).await,
+        Err(e) => {
+            messenger.login_abandoned(&e.to_string());
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Reads Messenger with pasted facebook.com cookies (desktop, or as a fallback).
+#[tauri::command]
+async fn messenger_login_cookies(messenger: State<'_, Messenger>, cookies: String) -> Result<(), String> {
+    messenger.login(cookies).await
+}
+
+#[tauri::command]
+async fn messenger_logout(app: AppHandle, messenger: State<'_, Messenger>) -> Result<(), String> {
+    messenger.logout().await?;
+    let _ = app.relay_phone().facebook_forget().await;
+    Ok(())
+}
+
+#[tauri::command]
+fn messenger_log(messenger: State<'_, Messenger>) -> String {
+    messenger.log_text()
+}
+
+#[tauri::command]
 fn whatsapp_status(whatsapp: State<'_, WhatsApp>) -> WhatsAppStatus {
     whatsapp.status()
 }
@@ -472,6 +535,11 @@ async fn get_chat_thread(
         // Read-only: Relay logs WhatsApp and never sends.
         return Ok(SmsThreadDto { before, messages, has_more, can_reply: false });
     }
+    if channel == "messenger" && messenger_logged(&app, &state) {
+        let mut conn = lock_db(&state)?;
+        let (messages, has_more) = messenger_index::thread(&mut conn, &thread_key, before, SMS_THREAD_PAGE as i64)?;
+        return Ok(SmsThreadDto { before, messages, has_more, can_reply: false });
+    }
     let thread = app
         .relay_phone()
         .chat_thread(&channel, &thread_key, before, SMS_THREAD_PAGE)
@@ -509,6 +577,10 @@ async fn mark_chat_read(
         let mut conn = lock_db(&state)?;
         return whatsapp_index::mark_chat_read(&mut conn, &thread_key).map(|_| ());
     }
+    if channel == "messenger" && messenger_logged(&app, &state) {
+        let mut conn = lock_db(&state)?;
+        return messenger_index::mark_chat_read(&mut conn, &thread_key).map(|_| ());
+    }
     app.relay_phone()
         .chat_mark_read(&channel, &thread_key)
         .await
@@ -526,6 +598,9 @@ async fn send_chat(
 ) -> Result<(), String> {
     if channel == "whatsapp" && whatsapp_logged(&app, &state) {
         return Err("Relay only reads WhatsApp. Answer in WhatsApp.".into());
+    }
+    if channel == "messenger" && messenger_logged(&app, &state) {
+        return Err("Relay only reads Messenger. Answer in Messenger.".into());
     }
     app.relay_phone()
         .chat_reply(&channel, &thread_key, &body)
@@ -555,6 +630,11 @@ async fn open_chat(
         } else {
             format!("+{number}")
         }
+    } else if channel == "messenger" && messenger_logged(&app, &state) {
+        // A 1:1 chat from the Messenger log opens by the person's Facebook id.
+        let mut conn = lock_db(&state)?;
+        messenger_index::mark_chat_read(&mut conn, &thread_key)?;
+        messenger_index::other_user_for(&mut conn, &thread_key)?
     } else {
         String::new()
     };
@@ -983,7 +1063,8 @@ pub fn run() {
             });
             app.manage(agent::Operator::default());
             app.manage(Signal::start(app.handle().clone(), data_dir.clone()));
-            app.manage(WhatsApp::start(app.handle().clone(), data_dir));
+            app.manage(WhatsApp::start(app.handle().clone(), data_dir.clone()));
+            app.manage(Messenger::start(app.handle().clone(), data_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -994,6 +1075,11 @@ pub fn run() {
             signal_cancel_link,
             signal_resume,
             signal_unlink,
+            messenger_status,
+            messenger_login,
+            messenger_login_cookies,
+            messenger_logout,
+            messenger_log,
             whatsapp_status,
             whatsapp_link,
             whatsapp_cancel_link,

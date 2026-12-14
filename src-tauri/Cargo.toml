@@ -41,7 +41,18 @@ url = "2"
 tauri-plugin-relay-phone = { path = "crates/tauri-plugin-relay-phone" }
 # The operator reaches its model over HTTPS (OpenRouter). The same reqwest and TLS stack
 # the Signal client already links; root certificates compiled in.
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "gzip", "http2"] }
+# Messenger: reading Facebook's messages page, and random ids the web app would make.
+regex = "1"
+rand = "0.9"
+uuid = { version = "1", features = ["v4"] }
+rand10 = { package = "rand", version = "0.10" }
+async-trait = "0.1"
+wacore-noise = "0.8"
+wacore-binary = "0.8"
+wacore-libsignal = "0.8"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-root-certs = "1"
 
 [profile.release]

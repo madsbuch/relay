@@ -19,6 +19,11 @@ port module Ports exposing
     , onNavBack
     , onSignalStatus
     , onWhatsAppStatus
+    , onMessengerStatus
+    , messengerLogin
+    , messengerLoginCookies
+    , messengerLogout
+    , messengerCopyLog
     , whatsappLink
     , whatsappCancelLink
     , whatsappUnlink
@@ -247,6 +252,31 @@ port whatsappUnlink : () -> Cmd msg
 
 
 port onWhatsAppStatus : (Encode.Value -> msg) -> Sub msg
+
+
+-- MESSENGER
+
+
+{-| Opens Facebook's login page (Android); Relay then reads Messenger with that session.
+-}
+port messengerLogin : () -> Cmd msg
+
+
+{-| Logs in with pasted facebook.com cookies ("c_user=…; xs=…; datr=…"), where there is
+no login page (desktop).
+-}
+port messengerLoginCookies : String -> Cmd msg
+
+
+port messengerLogout : () -> Cmd msg
+
+
+{-| Copies Relay's Messenger connection log (for reporting problems).
+-}
+port messengerCopyLog : () -> Cmd msg
+
+
+port onMessengerStatus : (Encode.Value -> msg) -> Sub msg
 
 
 {-| The phone's SIMs: `{ canList, sims : [{ id, label }], selected }` (-1: none picked). -}
