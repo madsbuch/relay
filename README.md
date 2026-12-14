@@ -44,8 +44,9 @@ keeps its own read marks (`sms_read_marks`).
 ## Reminders and the to-do notification
 
 A reminder belongs to a person and has a due date; add one on the person's page. Monitor
-lists the open ones, soonest first. The operator can also set one for a time of day
-(stored as `YYYY-MM-DDTHH:MM`), which then joins the notification at that time.
+lists the open ones, soonest first. Tapping a reminder opens its own page, to reword it,
+move it to another day, tick it off or delete it. The operator can also set one for a time
+of day (stored as `YYYY-MM-DDTHH:MM`), which then joins the notification at that time.
 
 Due check-ins and reminders due today or earlier sit in one silent, ongoing notification
 ("To do") until they're done. Relay hands Android every open item with the time it falls

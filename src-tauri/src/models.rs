@@ -229,3 +229,10 @@ pub struct CreateReminderInput {
     pub title: String,
     pub due_at: String,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateReminderInput {
+    pub id: i32,
+    pub title: String,
+    pub due_at: String,
+}

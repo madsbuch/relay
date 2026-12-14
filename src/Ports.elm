@@ -2,6 +2,7 @@ port module Ports exposing
     ( addCadencePreset
     , addTag
     , createReminder
+    , deleteReminder
     , loadConversations
     , loadSmsThread
     , markSmsRead
@@ -43,7 +44,6 @@ port module Ports exposing
     , removeTag
     , requestDefaultSms
     , requestPermission
-    , saveNote
     , sendSms
     , setCheckin
     , setNavDepth
@@ -60,6 +60,7 @@ port module Ports exposing
     , onOperatorError
     , onOperatorUndone
     , onOperatorSettings
+    , updateReminder
     )
 
 import Json.Encode as Encode
@@ -116,9 +117,6 @@ port addCadencePreset : Int -> Cmd msg
 port removeCadencePreset : Int -> Cmd msg
 
 
-port saveNote : Encode.Value -> Cmd msg
-
-
 port addTag : Encode.Value -> Cmd msg
 
 
@@ -132,6 +130,14 @@ port createReminder : Encode.Value -> Cmd msg
 
 
 port toggleReminder : Int -> Cmd msg
+
+
+{-| Rewords a reminder or moves it to another day: { id, title, due_at }.
+-}
+port updateReminder : Encode.Value -> Cmd msg
+
+
+port deleteReminder : Int -> Cmd msg
 
 
 port openContact : String -> Cmd msg
