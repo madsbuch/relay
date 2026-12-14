@@ -46,7 +46,9 @@ internal object SmsSender {
      *
      * Returns false if Android hasn't reported back in time: the text may still go out.
      */
-    fun send(context: Context, to: String, body: String): Boolean {
+    fun send(context: Context, recipient: String, body: String): Boolean {
+        // Sent and stored as plain digits, so Relay finds it again by number.
+        val to = Channels.plainNumber(recipient)
         val subscriptionId = smsSubscription(context, to)
         val manager = smsManager(context, subscriptionId)
         val parts = manager.divideMessage(body)
