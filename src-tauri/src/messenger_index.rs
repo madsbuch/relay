@@ -234,6 +234,46 @@ pub fn touches(conn: &mut SqliteConnection) -> DbResult<Vec<(String, i64)>> {
     Ok(rows.into_iter().filter(|r| !r.name.is_empty()).map(|r| (r.name, r.at)).collect())
 }
 
+/// Chats whose history Messenger keeps on its servers (not encrypted ones), the most
+/// recently active first.
+pub fn history_threads(conn: &mut SqliteConnection) -> DbResult<Vec<String>> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        key: String,
+    }
+    let rows: Vec<Row> = diesel::sql_query(
+        "SELECT t.thread_key AS key
+           FROM messenger_threads t LEFT JOIN messenger_messages m ON m.thread_key = t.thread_key
+          WHERE t.encrypted = 0
+          GROUP BY t.thread_key
+          ORDER BY COALESCE(MAX(m.sent_at), 0) DESC",
+    )
+    .load(conn)
+    .map_err(err)?;
+    Ok(rows.into_iter().map(|r| r.key).collect())
+}
+
+/// When a chat's newest logged message was sent.
+pub fn newest_at(conn: &mut SqliteConnection, key: &str) -> DbResult<Option<i64>> {
+    messenger_messages::table
+        .filter(messenger_messages::thread_key.eq(key))
+        .select(diesel::dsl::max(messenger_messages::sent_at))
+        .first::<Option<i64>>(conn)
+        .map_err(err)
+}
+
+/// A chat's oldest logged message: (sent at, message id).
+pub fn oldest_message(conn: &mut SqliteConnection, key: &str) -> DbResult<Option<(i64, String)>> {
+    messenger_messages::table
+        .filter(messenger_messages::thread_key.eq(key))
+        .order((messenger_messages::sent_at.asc(), messenger_messages::id.asc()))
+        .select((messenger_messages::sent_at, messenger_messages::msg_id))
+        .first(conn)
+        .optional()
+        .map_err(err)
+}
+
 /// Relay's people by lower-cased name, when only one person has that name.
 fn people_by_name(conn: &mut SqliteConnection) -> DbResult<HashMap<String, String>> {
     let mut seen: HashMap<String, Option<String>> = HashMap::new();
@@ -415,6 +455,23 @@ mod tests {
 
     fn msg<'a>(thread: &'a str, id: &'a str, sender: &'a str, outgoing: bool, at: i64, body: &'a str) -> NewMessage<'a> {
         NewMessage { thread_key: thread, msg_id: id, sender_id: sender, outgoing, sent_at: at, body }
+    }
+
+    #[test]
+    fn history_walks_unencrypted_chats_newest_first() {
+        let mut conn = db::open_in_memory().unwrap();
+        for (key, encrypted) in [("1", Some(false)), ("2", Some(false)), ("3", Some(true)), ("4", None)] {
+            upsert_thread(&mut conn, &ThreadInfo { thread_key: key.into(), is_group: Some(false), encrypted, ..Default::default() }).unwrap();
+        }
+        insert_message(&mut conn, &msg("1", "a", "1", false, 1_000, "old")).unwrap();
+        insert_message(&mut conn, &msg("1", "b", "1", false, 3_000, "new")).unwrap();
+        insert_message(&mut conn, &msg("2", "c", "2", false, 2_000, "mid")).unwrap();
+        insert_message(&mut conn, &msg("3", "d", "3", false, 9_000, "secret")).unwrap();
+        assert_eq!(history_threads(&mut conn).unwrap(), vec!["1", "2", "4"]);
+        assert_eq!(oldest_message(&mut conn, "1").unwrap(), Some((1_000, "a".to_string())));
+        assert_eq!(oldest_message(&mut conn, "4").unwrap(), None);
+        assert_eq!(newest_at(&mut conn, "1").unwrap(), Some(3_000));
+        assert_eq!(newest_at(&mut conn, "4").unwrap(), None);
     }
 
     #[test]

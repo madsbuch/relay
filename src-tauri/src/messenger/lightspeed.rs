@@ -242,6 +242,8 @@ pub struct Thread {
     pub folder: String,
     /// Your own read position (ms), when the row says.
     pub read_until: Option<i64>,
+    /// When the chat last had activity (ms).
+    pub last_activity: Option<i64>,
 }
 
 impl Thread {
@@ -278,8 +280,29 @@ pub struct Message {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
     pub database: i64,
+    pub current: String,
     pub next: String,
     pub resync: bool,
+    /// The next request for this database sends its sync parameters (not a cursor).
+    pub send_params: bool,
+}
+
+/// Where the thread list continues (`upsertSyncGroupThreadsRange`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRange {
+    pub sync_group: i64,
+    pub parent: i64,
+    pub min_activity_ms: i64,
+    pub has_more_before: bool,
+    pub min_thread_key: i64,
+}
+
+/// A page of a chat's history (`insertNewMessageRange`).
+#[derive(Debug, Clone)]
+pub struct MessageRange {
+    pub thread_key: String,
+    pub min_id: String,
+    pub has_more_before: bool,
 }
 
 /// Everything a payload says that Relay keeps.
@@ -299,8 +322,11 @@ pub struct Batch {
     pub cursors: Vec<Cursor>,
     /// Thread keys of folders the inbox has (for fetching their threads).
     pub parent_thread_keys: Vec<i64>,
-    /// (sync group, has more threads before, min activity ms, min thread key)
-    pub thread_ranges: Vec<(i64, bool, i64, i64)>,
+    pub thread_ranges: Vec<ThreadRange>,
+    /// Pages of a chat's history (an answer to a history request).
+    pub message_ranges: Vec<MessageRange>,
+    /// (thread key, timestamp): nothing more before this point.
+    pub range_ends: Vec<(String, i64)>,
     /// Names of procedures seen, with counts (for the connection log).
     pub seen: Vec<(String, usize)>,
 }
@@ -346,6 +372,7 @@ pub fn interpret(calls: &[Call]) -> Batch {
                         thread_type: c.i64(9),
                         folder: c.text(10),
                         read_until: c.i64(1).filter(|t| *t > 0),
+                        last_activity: c.i64(0).filter(|t| *t > 0),
                     });
                 }
             }
@@ -433,13 +460,27 @@ pub fn interpret(calls: &[Call]) -> Batch {
             }
             "executeFirstBlockForSyncTransaction" => {
                 if let Some(db) = c.i64(0) {
-                    b.cursors.push(Cursor { database: db, next: c.text(3), resync: c.i64(4) == Some(3) });
+                    if !b.cursors.iter().any(|x| x.database == db) {
+                        b.cursors.push(Cursor {
+                            database: db,
+                            current: c.text(2),
+                            next: c.text(3),
+                            resync: c.i64(4) == Some(3),
+                            send_params: c.bool(5),
+                        });
+                    }
                 }
             }
             "executeFirstBlockForSyncTransactionV4" => {
                 if let Some(db) = c.i64(0) {
                     b.cursors.retain(|x| x.database != db);
-                    b.cursors.push(Cursor { database: db, next: c.text(3), resync: c.i64(5) == Some(3) });
+                    b.cursors.push(Cursor {
+                        database: db,
+                        current: c.text(2),
+                        next: c.text(3),
+                        resync: c.i64(5) == Some(3),
+                        send_params: c.bool(6),
+                    });
                 }
             }
             "threadsRangesQuery" => {
@@ -451,7 +492,29 @@ pub fn interpret(calls: &[Call]) -> Batch {
             }
             "upsertSyncGroupThreadsRange" => {
                 if let Some(group) = c.i64(0) {
-                    b.thread_ranges.push((group, c.bool(3), c.i64(2).unwrap_or(0), c.i64(5).unwrap_or(0)));
+                    b.thread_ranges.push(ThreadRange {
+                        sync_group: group,
+                        parent: c.i64(1).unwrap_or(0),
+                        min_activity_ms: c.i64(2).unwrap_or(0),
+                        has_more_before: c.bool(3),
+                        min_thread_key: c.i64(5).unwrap_or(0),
+                    });
+                }
+            }
+            "insertNewMessageRange" => {
+                if let Some(key) = c.id(0) {
+                    b.message_ranges.push(MessageRange {
+                        thread_key: key,
+                        min_id: c.text(3),
+                        has_more_before: c.bool(7),
+                    });
+                }
+            }
+            "updateExistingMessageRange" => {
+                if let (Some(key), Some(at)) = (c.id(0), c.i64(1)) {
+                    if c.bool(2) && !c.bool(3) {
+                        b.range_ends.push((key, at));
+                    }
                 }
             }
             _ => {}
@@ -520,7 +583,7 @@ mod tests {
         assert_eq!(calls[3].i64(5), Some(1734000000000));
 
         let b = interpret(&calls);
-        assert_eq!(b.cursors, vec![Cursor { database: 1, next: "CUR_B".into(), resync: false }]);
+        assert_eq!(b.cursors, vec![Cursor { database: 1, current: "CUR_A".into(), next: "CUR_B".into(), resync: false, send_params: false }]);
         assert_eq!(b.contacts, vec![("100004321".to_string(), "Freja Lund".to_string())]);
         assert_eq!(b.messages.len(), 2);
         let m = &b.messages[0];

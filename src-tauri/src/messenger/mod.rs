@@ -3,19 +3,23 @@
 //!
 //! The user logs in on Facebook's own page (an Android WebView); Relay keeps the session
 //! cookies (`messenger.json`) and loads facebook.com/messages with them, which yields the
-//! tokens every request needs and the first batch of the inbox. Relay then keeps up with
-//! Lightspeed sync requests (`http`, `lightspeed`), and files everything into its own
-//! log (`messenger_index`), which the UI reads.
+//! tokens every request needs and the first batch of the inbox (`http`, `page`). Relay
+//! then keeps Facebook's realtime socket open (`dgw`, `live`), which pushes every new
+//! message as it happens, and walks back through each chat's history. Everything is
+//! decoded (`lightspeed`) and filed into Relay's own log (`messenger_index`), which the
+//! UI reads.
 //!
 //! Everything this does is written to a connection log (without cookies or message
 //! text) that the user can copy from Settings, as this talks to private, changing
 //! Facebook interfaces.
 
+pub mod dgw;
 pub mod http;
 pub mod lightspeed;
+mod live;
 pub mod page;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,13 +29,16 @@ use tauri::{AppHandle, Manager as _};
 use tokio::sync::{mpsc, oneshot};
 
 use self::http::{Cookies, FbError, Session};
-use self::lightspeed::Batch;
+use self::lightspeed::{Batch, ThreadRange};
 use crate::messenger_index::{self as index, NewMessage, ThreadInfo};
 use crate::AppState;
 
 const SESSION_FILE: &str = "messenger.json";
-/// How often Relay asks Facebook for what's new while it runs.
-const POLL: Duration = Duration::from_secs(90);
+/// Waits before connecting the realtime socket again, while it keeps failing.
+const SOCKET_RETRY_FIRST: Duration = Duration::from_secs(2);
+const SOCKET_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// A connection that lasted this long was fine; Facebook closes long ones routinely.
+const LASTED: Duration = Duration::from_secs(120);
 /// The page's tokens last about a day; Relay reloads it well before.
 const RELOAD_AFTER: Duration = Duration::from_secs(20 * 3600);
 const LOG_LINES: usize = 400;
@@ -61,6 +68,21 @@ struct Saved {
     /// Lightspeed database → the cursor to sync on from.
     #[serde(default)]
     cursors: BTreeMap<i64, String>,
+    /// Lightspeed database → whether its next request sends sync parameters.
+    #[serde(default)]
+    send_params: BTreeMap<i64, bool>,
+    /// The socket's request counter (Facebook expects it to keep counting).
+    #[serde(default)]
+    request_id: u16,
+    /// Chats whose whole history Relay has.
+    #[serde(default)]
+    history_done: BTreeSet<String>,
+    /// Chats whose history pages failed, and how often.
+    #[serde(default)]
+    history_failures: BTreeMap<String, u8>,
+    /// Chat lists (sync groups) Relay has paged through to the end.
+    #[serde(default)]
+    thread_list_done: BTreeSet<i64>,
 }
 
 enum Command {
@@ -350,6 +372,33 @@ struct Live {
     session: Session,
     saved: Saved,
     loaded_at: Instant,
+    own_id: String,
+    /// Folders of the inbox (parent thread keys), for chat-list requests.
+    ptks: Vec<i64>,
+    /// Where each chat list continues.
+    keystore: HashMap<i64, ThreadRange>,
+    /// The first connection's chat-list request was made.
+    fetched_threads: bool,
+    task_id: u64,
+}
+
+impl Live {
+    /// Notes what a payload says about the chat list.
+    fn note(&mut self, batch: &Batch) {
+        for p in &batch.parent_thread_keys {
+            if !self.ptks.contains(p) {
+                self.ptks.push(*p);
+            }
+        }
+        for r in batch.thread_ranges.iter().filter(|r| matches!(r.sync_group, 1 | 95)) {
+            let entry = self.keystore.entry(r.sync_group).or_insert_with(|| live::initial_range(r.sync_group));
+            if r.has_more_before {
+                *entry = r.clone();
+            } else if r.parent == 0 {
+                entry.has_more_before = false;
+            }
+        }
+    }
 }
 
 /// Loads the messages page with the saved session and catches up. The page's own inbox
@@ -379,23 +428,35 @@ async fn connect(shared: &Shared, saved: Saved) -> Result<Live, FbError> {
         s.error = None;
     });
 
+    let mut live = Live {
+        session,
+        saved,
+        loaded_at: Instant::now(),
+        own_id: own_id.clone(),
+        ptks: vec![],
+        keystore: HashMap::new(),
+        fetched_threads: false,
+        task_id: 0,
+    };
     let mut page_synced = false;
-    for (i, p) in session.page.ls_payloads.clone().iter().enumerate() {
+    for (i, p) in live.session.page.ls_payloads.clone().iter().enumerate() {
         if let Some(batch) = shared.take(&format!("page inbox {}", i + 1), &p.payload, &own_id) {
             page_synced |= !batch.cursors.is_empty();
-            for c in batch.cursors {
+            live.note(&batch);
+            for c in &batch.cursors {
                 if !c.next.is_empty() {
-                    saved.cursors.insert(c.database, c.next);
+                    live.saved.cursors.insert(c.database, c.next.clone());
+                    live.saved.send_params.insert(c.database, c.send_params);
                 }
             }
         }
     }
-    let mut live = Live { session, saved, loaded_at: Instant::now() };
     // The inbox (1), people (2) and encrypted chats' list (95): from scratch when the
     // page brought no sync position, else from where it left off.
     if !page_synced || !live.saved.cursors.contains_key(&1) {
         for db in [1, 2, 95] {
             live.saved.cursors.remove(&db);
+            live.saved.send_params.insert(db, true);
         }
     }
     sync(shared, &mut live, &[1, 2, 95]).await?;
@@ -420,12 +481,15 @@ async fn sync(shared: &Shared, live: &mut Live, databases: &[i64]) -> Result<usi
         let label = if cursor.is_some() { format!("sync {db}") } else { format!("first sync {db}") };
         if let Some(batch) = shared.take(&label, &payload.payload, &own_id) {
             new += batch.messages.len();
+            live.note(&batch);
             for c in batch.cursors.into_iter().filter(|c| c.database == db) {
                 if c.resync {
                     shared.log(format!("database {db}: Facebook asks for a full resync"));
                     live.saved.cursors.remove(&db);
+                    live.saved.send_params.insert(db, true);
                 } else if !c.next.is_empty() {
                     live.saved.cursors.insert(db, c.next);
+                    live.saved.send_params.insert(db, c.send_params);
                 }
             }
         }
@@ -434,109 +498,161 @@ async fn sync(shared: &Shared, live: &mut Live, databases: &[i64]) -> Result<usi
     Ok(new)
 }
 
-async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Command>) {
-    let mut live: Option<Live> = None;
-    let mut retry_in = Duration::from_secs(30);
-    let mut next_try: Option<Instant> = None;
+/// What the worker loop keeps.
+struct State {
+    live: Option<Live>,
+    next_try: Option<Instant>,
+    /// Wait before loading the page again after a failure.
+    retry_in: Duration,
+    /// Wait before connecting the socket again after a failure.
+    socket_retry: Duration,
+}
 
-    let saved = shared.load_saved();
+impl State {
+    /// Handles the user's login or logout.
+    fn command(&mut self, shared: &Shared, cmd: Command) {
+        match cmd {
+            Command::Login(header, reply) => {
+                let cookies = Cookies::parse(&header);
+                let missing = cookies.missing();
+                if !missing.is_empty() {
+                    let _ = reply.send(Err(format!("The Facebook session is missing cookies: {}", missing.join(", "))));
+                    return;
+                }
+                shared.log(format!("new login for account {}", cookies.user_id()));
+                // A different account's log doesn't mix with this one.
+                if let Some(old) = shared.load_saved() {
+                    if old.cookies.user_id() != cookies.user_id() {
+                        let _ = shared.db(|c| index::clear(c));
+                    }
+                }
+                shared.save(&Saved { cookies, ..Default::default() });
+                shared.set(|s| {
+                    s.state = "connecting".into();
+                    s.error = None;
+                });
+                self.live = None;
+                self.next_try = Some(Instant::now());
+                self.retry_in = Duration::from_secs(30);
+                self.socket_retry = SOCKET_RETRY_FIRST;
+                let _ = reply.send(Ok(()));
+            }
+            Command::Logout(reply) => {
+                self.live = None;
+                self.next_try = None;
+                let _ = std::fs::remove_file(shared.session_path());
+                let cleared = shared.db(|c| index::clear(c));
+                shared.log("logged out; log cleared");
+                shared.set(|s| {
+                    *s = MessengerStatus { state: "off".into(), encrypted: "off".into(), ..Default::default() };
+                });
+                let _ = reply.send(cleared);
+            }
+        }
+    }
+
+    /// Loading the page or the first sync failed.
+    fn failed(&mut self, shared: &Shared, e: FbError) {
+        shared.log(format!("error: {e}"));
+        self.live = None;
+        if e.is_permanent() {
+            shared.set(|s| {
+                s.state = "error".into();
+                s.connected = false;
+                s.error = Some(e.to_string());
+            });
+        } else {
+            self.next_try = Some(Instant::now() + self.retry_in);
+            self.retry_in = (self.retry_in * 2).min(Duration::from_secs(30 * 60));
+            shared.set(|s| {
+                s.state = if s.name.is_some() { "offline".into() } else { "connecting".into() };
+                s.connected = false;
+                s.error = Some(e.to_string());
+            });
+        }
+    }
+}
+
+async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Command>) {
+    let mut st = State { live: None, next_try: None, retry_in: Duration::from_secs(30), socket_retry: SOCKET_RETRY_FIRST };
+
     shared.refresh_counts();
-    match saved {
-        Some(_) => next_try = Some(Instant::now()),
+    match shared.load_saved() {
+        Some(_) => st.next_try = Some(Instant::now()),
         None => shared.set(|s| s.state = "off".into()),
     }
 
     loop {
-        let wait = match (&live, next_try) {
-            (_, Some(at)) => at.saturating_duration_since(Instant::now()),
-            (Some(_), None) => POLL,
-            (None, None) => Duration::from_secs(3600),
+        let wait = match st.next_try {
+            Some(at) => at.saturating_duration_since(Instant::now()),
+            None => Duration::from_secs(3600),
         };
         tokio::select! {
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { return };
-                match cmd {
-                    Command::Login(header, reply) => {
-                        let cookies = Cookies::parse(&header);
-                        let missing = cookies.missing();
-                        if !missing.is_empty() {
-                            let _ = reply.send(Err(format!("The Facebook session is missing cookies: {}", missing.join(", "))));
-                            continue;
-                        }
-                        shared.log(format!("new login for account {}", cookies.user_id()));
-                        // A different account's log doesn't mix with this one.
-                        if let Some(old) = shared.load_saved() {
-                            if old.cookies.user_id() != cookies.user_id() {
-                                let _ = shared.db(|c| index::clear(c));
-                            }
-                        }
-                        shared.save(&Saved { cookies, ..Default::default() });
-                        shared.set(|s| { s.state = "connecting".into(); s.error = None; });
-                        live = None;
-                        next_try = Some(Instant::now());
-                        retry_in = Duration::from_secs(30);
-                        let _ = reply.send(Ok(()));
-                    }
-                    Command::Logout(reply) => {
-                        live = None;
-                        next_try = None;
-                        let _ = std::fs::remove_file(shared.session_path());
-                        let cleared = shared.db(|c| index::clear(c));
-                        shared.log("logged out; log cleared");
-                        shared.set(|s| {
-                            *s = MessengerStatus { state: "off".into(), encrypted: "off".into(), ..Default::default() };
-                        });
-                        let _ = reply.send(cleared);
-                    }
-                }
+                st.command(&shared, cmd);
             }
             _ = tokio::time::sleep(wait) => {
-                next_try = None;
-                let stale = live.as_ref().is_some_and(|l| l.loaded_at.elapsed() > RELOAD_AFTER);
-                let result = match live.as_mut() {
-                    Some(l) if !stale => sync(&shared, l, &[1, 2, 95]).await.map(|n| {
-                        shared.save(&l.saved);
-                        n
-                    }),
-                    _ => match shared.load_saved() {
-                        Some(saved) => connect(&shared, saved).await.map(|l| {
-                            live = Some(l);
-                            0
-                        }),
-                        None => {
-                            shared.set(|s| s.state = "off".into());
+                if st.next_try.is_none() {
+                    continue;
+                }
+                st.next_try = None;
+                // Load the page (and catch up over HTTP) when there's no session yet.
+                if st.live.is_none() {
+                    let Some(saved) = shared.load_saved() else {
+                        shared.set(|s| s.state = "off".into());
+                        continue;
+                    };
+                    match connect(&shared, saved).await {
+                        Ok(l) => {
+                            st.retry_in = Duration::from_secs(30);
+                            shared.refresh_counts();
+                            st.live = Some(l);
+                        }
+                        Err(e) => {
+                            st.failed(&shared, e);
                             continue;
                         }
-                    },
-                };
-                match result {
-                    Ok(_) => {
-                        retry_in = Duration::from_secs(30);
-                        shared.set(|s| {
-                            s.state = "connected".into();
-                            s.connected = true;
-                            s.error = None;
-                        });
-                        shared.refresh_counts();
                     }
-                    Err(e) => {
-                        shared.log(format!("error: {e}"));
-                        live = None;
-                        if e.is_permanent() {
-                            shared.set(|s| {
-                                s.state = "error".into();
-                                s.connected = false;
-                                s.error = Some(e.to_string());
-                            });
-                        } else {
-                            next_try = Some(Instant::now() + retry_in);
-                            retry_in = (retry_in * 2).min(Duration::from_secs(30 * 60));
-                            shared.set(|s| {
-                                s.state = if s.name.is_some() { "offline".into() } else { "connecting".into() };
-                                s.connected = false;
-                                s.error = Some(e.to_string());
-                            });
+                }
+                let Some(l) = st.live.as_mut() else { continue };
+                // Then stay connected to the realtime socket.
+                let started = Instant::now();
+                match live::run(&shared, l, &mut rx).await {
+                    live::End::Command(cmd) => st.command(&shared, cmd),
+                    live::End::Reload(why) => {
+                        shared.log(format!("reloading the page: {why}"));
+                        shared.save(&l.saved);
+                        st.live = None;
+                        st.next_try = Some(Instant::now() + st.socket_retry);
+                        st.socket_retry = (st.socket_retry * 2).min(SOCKET_RETRY_MAX);
+                    }
+                    live::End::Lost(e) => {
+                        shared.log(format!("realtime connection lost: {e}"));
+                        shared.save(&l.saved);
+                        if started.elapsed() > LASTED {
+                            st.socket_retry = SOCKET_RETRY_FIRST;
                         }
+                        shared.set(|s| {
+                            s.state = "offline".into();
+                            s.connected = false;
+                            s.error = Some(e.to_string());
+                        });
+                        // While the socket keeps failing, catch up over HTTP in between.
+                        if st.socket_retry >= Duration::from_secs(30) {
+                            match sync(&shared, l, &[1, 2, 95]).await {
+                                Ok(_) => {
+                                    shared.save(&l.saved);
+                                    shared.refresh_counts();
+                                }
+                                Err(e) => {
+                                    st.failed(&shared, e);
+                                    continue;
+                                }
+                            }
+                        }
+                        st.next_try = Some(Instant::now() + st.socket_retry);
+                        st.socket_retry = (st.socket_retry * 2).min(SOCKET_RETRY_MAX);
                     }
                 }
             }

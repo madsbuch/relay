@@ -187,7 +187,12 @@ sync the inbox. It only reads.
 What works so far:
 
 - Chats that aren't end-to-end encrypted (group chats, older chats): messages, yours and
-  theirs, with names. Relay checks for new ones about every 90 seconds while it runs.
+  theirs, with names, edits and unsends. While Relay runs it keeps Facebook's realtime
+  connection open, as the Messenger website does, so new messages arrive as they are
+  sent. If that connection fails, Relay falls back to checking every few minutes.
+- Their history: once caught up, Relay walks back through the chat list and then through
+  each chat, a page every few seconds (newest chats first), until it has every message.
+  It remembers how far it got.
 - Names of encrypted chats. Their messages need the encrypted-chat connection, which is
   still being built.
 
