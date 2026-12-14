@@ -98,6 +98,19 @@ impl<R: Runtime> RelayPhone<R> {
         self.call("pickAttachments", ()).await
     }
 
+    /// Facebook's login page; the session's cookies ("name=value; ...") once logged in.
+    /// `fresh` logs out of the old session first.
+    pub async fn facebook_login(&self, fresh: bool) -> crate::Result<String> {
+        let v: serde_json::Value = self.call("facebookLogin", json!({ "fresh": fresh })).await?;
+        Ok(v.get("cookies").and_then(|c| c.as_str()).unwrap_or_default().to_string())
+    }
+
+    /// Forgets the Facebook session in Android's cookie store.
+    pub async fn facebook_forget(&self) -> crate::Result<()> {
+        let _: serde_json::Value = self.call("facebookForget", ()).await?;
+        Ok(())
+    }
+
     pub async fn set_signal_linking(&self, active: bool) -> crate::Result<()> {
         self.set_linking(active, "signal").await
     }

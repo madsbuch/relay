@@ -98,6 +98,36 @@ diesel::table! {
 }
 
 diesel::table! {
+    messenger_contacts (user_id) {
+        user_id -> Text,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    messenger_messages (id) {
+        id -> Integer,
+        thread_key -> Text,
+        msg_id -> Text,
+        sender_id -> Text,
+        direction -> Text,
+        sent_at -> BigInt,
+        body -> Text,
+        read -> Integer,
+    }
+}
+
+diesel::table! {
+    messenger_threads (thread_key) {
+        thread_key -> Text,
+        title -> Text,
+        is_group -> Integer,
+        other_user_id -> Text,
+        encrypted -> Integer,
+    }
+}
+
+diesel::table! {
     operator_actions (id) {
         id -> Integer,
         conversation_id -> Integer,
@@ -249,6 +279,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     contact_handles,
     contacts,
     messages,
+    messenger_contacts,
+    messenger_messages,
+    messenger_threads,
     operator_actions,
     operator_conversations,
     operator_messages,

@@ -136,6 +136,17 @@ class ChatListener : NotificationListenerService() {
                 } catch (_: Exception) {
                 }
             }
+            // Relay's Messenger log passes the other person's Facebook id for a 1:1 chat.
+            if (app == "messenger" && digits.isNotEmpty()) {
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://m.me/$digits"))
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    context.startActivity(view)
+                    return
+                } catch (_: Exception) {
+                }
+            }
             if (!launchApp(context, pkg)) throw ReplyFailed("${label(app)} isn't installed")
         }
 

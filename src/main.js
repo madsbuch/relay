@@ -428,6 +428,49 @@ app.ports.whatsappUnlink.subscribe(async () => {
   app.ports.onSmsChanged.send(null);
 });
 
+// Messenger (read-only, through a Facebook session): its status, and (when its messages
+// change) the lists and touches.
+async function refreshMessengerStatus() {
+  try {
+    app.ports.onMessengerStatus.send(await invoke("messenger_status"));
+  } catch {
+    // Not available.
+  }
+}
+
+let messengerRefresh = null;
+window.addEventListener("relay:messenger-changed", () => {
+  if (messengerRefresh) return;
+  messengerRefresh = window.setTimeout(async () => {
+    messengerRefresh = null;
+    await refreshMessengerStatus();
+    app.ports.onSmsChanged.send(null);
+    callSnapshot("load_snapshot");
+  }, 800);
+});
+refreshMessengerStatus();
+
+app.ports.messengerLogin.subscribe(async () => {
+  await callVoid("messenger_login");
+  refreshMessengerStatus();
+});
+app.ports.messengerLoginCookies.subscribe(async (cookies) => {
+  await callVoid("messenger_login_cookies", { cookies });
+  refreshMessengerStatus();
+});
+app.ports.messengerLogout.subscribe(async () => {
+  await callVoid("messenger_logout");
+  refreshMessengerStatus();
+  app.ports.onSmsChanged.send(null);
+});
+app.ports.messengerCopyLog.subscribe(async () => {
+  try {
+    await navigator.clipboard.writeText(await invoke("messenger_log"));
+  } catch (err) {
+    app.ports.onError.send("Could not copy the log: " + errorText(err));
+  }
+});
+
 // SVG data URLs (the link code) become PNGs, which every share target opens.
 function toPngBase64(dataUrl) {
   return new Promise((resolve, reject) => {

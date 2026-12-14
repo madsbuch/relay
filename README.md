@@ -176,6 +176,41 @@ Limits:
 - Unlink (Settings → WhatsApp) removes Relay from your linked devices and forgets the
   messages it logged.
 
+## Messenger (Facebook session, in progress)
+
+Relay can log Messenger by reading it the way Messenger works in a web browser. In
+Settings → Messenger, "Log in with Facebook" opens Facebook's own login page (Facebook
+handles the password, two-factor codes and security checks). Relay keeps only the
+session cookies, in its private storage, and uses them to load facebook.com/messages and
+sync the inbox. It only reads.
+
+What works so far:
+
+- Chats that aren't end-to-end encrypted (group chats, older chats): messages, yours and
+  theirs, with names, edits and unsends. While Relay runs it keeps Facebook's realtime
+  connection open, as the Messenger website does, so new messages arrive as they are
+  sent. If that connection fails, Relay falls back to checking every few minutes.
+- Their history: once caught up, Relay walks back through the chat list and then through
+  each chat, a page every few seconds (newest chats first), until it has every message.
+  It remembers how far it got.
+- Encrypted chats (most one-to-one chats now): Relay registers itself as one more
+  Messenger device on the account, the way a browser does when you open Messenger, and
+  receives every encrypted message from then on over Messenger's encrypted-chat
+  connection (the WhatsApp protocol). It decrypts them with its own Signal keys, kept in
+  relay.sqlite and `messenger_e2ee.json`. Messages sent before Relay joined aren't sent
+  to new devices; they stay in Messenger's PIN-protected backup.
+
+Every step is written to a connection log (without cookies or message text). "Copy
+connection log" in Settings copies it, for reporting problems.
+
+Limits:
+
+- It uses Facebook's private web interfaces, which change without notice, and Facebook's
+  terms don't allow unofficial clients: Facebook may ask you to confirm the login, or
+  restrict the account.
+- Log out in Settings to end it. Relay then removes its encrypted-chat device, and forgets
+  the session, its keys and the messages it logged.
+
 ## WhatsApp and Messenger from notifications (experiment)
 
 WhatsApp and Messenger have no API for other apps, so Relay reads their messages from
