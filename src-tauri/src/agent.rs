@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use crate::db::{self, err, DbResult, LoggedTouch};
 use crate::models::{CreateReminderInput, LogTouchpointInput};
 use crate::schema::{
-    operator_actions, operator_conversations, operator_messages, people, person_tags, reminders, signal_messages, tags,
+    operator_actions, operator_conversations, operator_messages, operator_usage, people, person_tags, reminders, signal_messages, tags,
     touchpoints,
 };
 
@@ -26,6 +26,7 @@ pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5.5";
 pub const KEY_SETTING: &str = "openrouter_key";
 pub const MODEL_SETTING: &str = "operator_model";
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+const MODELS_ENDPOINT: &str = "https://openrouter.ai/api/v1/models";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Tool rounds in one turn before the operator must answer.
@@ -376,8 +377,21 @@ pub trait Backend {
     fn phone_events(&self, phones: Vec<String>) -> impl Future<Output = PhoneEvents> + Send;
 }
 
-/// OpenRouter, over HTTPS. Certificates are checked against Mozilla's roots, compiled in,
-/// as Android's own store can't be read from here.
+/// An HTTPS client for OpenRouter. Certificates are checked against Mozilla's roots,
+/// compiled in, as Android's own store can't be read from here.
+fn https_client() -> Result<reqwest::Client, String> {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok());
+    reqwest::Client::builder()
+        .tls_certs_only(roots)
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(err)
+}
+
+/// OpenRouter, over HTTPS.
 pub struct OpenRouter {
     client: reqwest::Client,
     key: String,
@@ -385,16 +399,7 @@ pub struct OpenRouter {
 
 impl OpenRouter {
     pub fn new(key: String) -> Result<Self, String> {
-        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok());
-        let client = reqwest::Client::builder()
-            .tls_certs_only(roots)
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(180))
-            .build()
-            .map_err(err)?;
-        Ok(Self { client, key })
+        Ok(Self { client: https_client()?, key })
     }
 
     pub async fn complete(&self, body: &Value) -> Result<Value, String> {
@@ -428,6 +433,155 @@ impl OpenRouter {
         }
         Ok(parsed)
     }
+}
+
+/// A model the operator can use, with OpenRouter's price in US dollars per million tokens.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+    /// Per million tokens sent (the prompt).
+    pub input_price: f64,
+    /// Per million tokens written back.
+    pub output_price: f64,
+    pub context_length: i64,
+}
+
+/// OpenRouter's models that can call tools (the operator needs them), cheapest first
+/// within each provider, providers by name. No API key is needed for the list.
+pub async fn fetch_models() -> Result<Vec<ModelInfo>, String> {
+    let response = https_client()?
+        .get(MODELS_ENDPOINT)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach OpenRouter for its models: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("OpenRouter didn't list its models ({}).", response.status()));
+    }
+    let body: Value = response.json().await.map_err(err)?;
+    Ok(parse_models(&body))
+}
+
+fn parse_models(body: &Value) -> Vec<ModelInfo> {
+    // Prices are strings of dollars per token; "-1" marks routers with no fixed price.
+    let price = |m: &Value, key: &str| -> Option<f64> {
+        let p = m.pointer(&format!("/pricing/{key}"))?;
+        let per_token = p.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| p.as_f64())?;
+        (per_token >= 0.0).then_some(per_token * 1_000_000.0)
+    };
+    let mut models: Vec<ModelInfo> = body["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| {
+            m["supported_parameters"]
+                .as_array()
+                .is_some_and(|params| params.iter().any(|p| p.as_str() == Some("tools")))
+        })
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_string();
+            Some(ModelInfo {
+                name: m["name"].as_str().unwrap_or(&id).to_string(),
+                input_price: price(m, "prompt")?,
+                output_price: price(m, "completion")?,
+                context_length: m["context_length"].as_i64().unwrap_or(0),
+                id,
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| {
+        let provider = |m: &ModelInfo| m.id.split('/').next().unwrap_or("").to_string();
+        provider(a)
+            .cmp(&provider(b))
+            .then(a.input_price.total_cmp(&b.input_price))
+            .then(a.id.cmp(&b.id))
+    });
+    models
+}
+
+/// What the operator has cost, from what OpenRouter reported for each request.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Usage {
+    /// US dollars, all time.
+    pub total_cost: f64,
+    /// US dollars in the last 30 days.
+    pub recent_cost: f64,
+    pub requests: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    /// When the first counted request was made (ms), if any.
+    pub since: Option<i64>,
+    /// The cost per model, the most expensive first.
+    pub by_model: Vec<ModelUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ModelUsage {
+    pub model: String,
+    pub cost: f64,
+    pub requests: i64,
+}
+
+/// Counts one request: its tokens and cost as OpenRouter reported them in `usage`.
+fn record_usage(conn: &mut SqliteConnection, model: &str, response: &Value, now: i64) -> DbResult<()> {
+    let Some(usage) = response.get("usage").filter(|u| u.is_object()) else {
+        return Ok(());
+    };
+    let tokens = |key: &str| usage[key].as_i64().unwrap_or(0);
+    // The model that answered, which OpenRouter names when a router picked it.
+    let answered = response["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(model);
+    diesel::insert_into(operator_usage::table)
+        .values((
+            operator_usage::at.eq(now),
+            operator_usage::model.eq(answered),
+            operator_usage::prompt_tokens.eq(tokens("prompt_tokens")),
+            operator_usage::completion_tokens.eq(tokens("completion_tokens")),
+            operator_usage::cost.eq(usage["cost"].as_f64().unwrap_or(0.0)),
+        ))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+pub fn usage(conn: &mut SqliteConnection, now: i64) -> DbResult<Usage> {
+    let rows = operator_usage::table
+        .select((
+            operator_usage::at,
+            operator_usage::model,
+            operator_usage::prompt_tokens,
+            operator_usage::completion_tokens,
+            operator_usage::cost,
+        ))
+        .load::<(i64, String, i64, i64, f64)>(conn)
+        .map_err(err)?;
+    let mut out = Usage::default();
+    let mut by_model: BTreeMap<String, (f64, i64)> = BTreeMap::new();
+    for (at, model, prompt, completion, cost) in rows {
+        out.total_cost += cost;
+        if at >= now - 30 * DAY_MS {
+            out.recent_cost += cost;
+        }
+        out.requests += 1;
+        out.prompt_tokens += prompt;
+        out.completion_tokens += completion;
+        out.since = Some(out.since.map_or(at, |s| s.min(at)));
+        let entry = by_model.entry(model).or_default();
+        entry.0 += cost;
+        entry.1 += 1;
+    }
+    out.by_model = by_model
+        .into_iter()
+        .map(|(model, (cost, requests))| ModelUsage { model, cost, requests })
+        .collect();
+    out.by_model.sort_by(|a, b| b.cost.total_cmp(&a.cost).then(b.requests.cmp(&a.requests)));
+    Ok(out)
+}
+
+/// Forgets what the operator has cost so far: the count starts again from zero.
+pub fn reset_usage(conn: &mut SqliteConnection) -> DbResult<()> {
+    diesel::delete(operator_usage::table).execute(conn).map_err(err)?;
+    Ok(())
 }
 
 // --- The tools ---
@@ -1072,7 +1226,14 @@ pub async fn converse<B: Backend>(
     for _ in 0..MAX_ROUNDS {
         let mut sent = vec![json!({ "role": "system", "content": system_prompt(clock) })];
         sent.extend(before.iter().chain(turn.iter()).cloned());
-        let body = json!({ "model": model, "messages": sent, "tools": tools(), "max_tokens": 4000 });
+        let body = json!({
+            "model": model,
+            "messages": sent,
+            "tools": tools(),
+            "max_tokens": 4000,
+            // Has OpenRouter report each request's cost, which Relay adds up.
+            "usage": { "include": true },
+        });
         let response = match backend.chat(&body).await {
             Ok(response) => response,
             Err(e) => {
@@ -1080,6 +1241,8 @@ pub async fn converse<B: Backend>(
                 break;
             }
         };
+        // Paid for whether or not the turn goes on to succeed.
+        record_usage(&mut *lock()?, model, &response, clock.now_ms)?;
         let Some(message) = response.pointer("/choices/0/message").filter(|m| m.is_object()).cloned() else {
             failure = Some("OpenRouter sent an answer Relay couldn't read.".into());
             break;
@@ -1443,5 +1606,69 @@ mod tests {
         assert_eq!(found["people"][0]["person_id"], "kim");
         assert_eq!(channel_key(" Phone call "), "calls");
         assert_eq!(channel_key("Email"), "email");
+    }
+
+    #[test]
+    fn adds_up_what_each_request_cost() {
+        let conn = database();
+        let operator = Operator::default();
+        let paid = |reply: Result<Value, String>, cost: f64, model: &str| {
+            reply.map(|mut r| {
+                r["model"] = json!(model);
+                r["usage"] = json!({ "prompt_tokens": 1000, "completion_tokens": 50, "cost": cost });
+                r
+            })
+        };
+        let script = Script::new(vec![
+            paid(calls(&[("find_people", json!({ "query": "mona" }))]), 0.02, "anthropic/claude-opus-5.5"),
+            paid(says("Two Monas."), 0.03, "anthropic/claude-opus-5.5"),
+            paid(says("Hej."), 0.001, "openai/gpt-mini"),
+        ]);
+        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), None, "mona?")).unwrap();
+        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), None, "hej")).unwrap();
+        // Usage accounting is asked for in every request.
+        assert_eq!(script.sent.lock().unwrap()[0]["usage"]["include"], true);
+
+        let mut c = conn.lock().unwrap();
+        let used = usage(&mut c, clock().now_ms).unwrap();
+        assert!((used.total_cost - 0.051).abs() < 1e-9);
+        assert!((used.recent_cost - 0.051).abs() < 1e-9);
+        assert_eq!(used.requests, 3);
+        assert_eq!(used.prompt_tokens, 3000);
+        assert_eq!(used.completion_tokens, 150);
+        assert_eq!(used.since, Some(clock().now_ms));
+        assert_eq!(used.by_model[0].model, "anthropic/claude-opus-5.5");
+        assert_eq!(used.by_model[0].requests, 2);
+        assert_eq!(used.by_model[1].model, "openai/gpt-mini");
+        // Older than 30 days counts in the total only.
+        let later = usage(&mut c, clock().now_ms + 31 * DAY_MS).unwrap();
+        assert!((later.total_cost - 0.051).abs() < 1e-9);
+        assert_eq!(later.recent_cost, 0.0);
+
+        reset_usage(&mut c).unwrap();
+        assert_eq!(usage(&mut c, clock().now_ms).unwrap(), Usage::default());
+    }
+
+    #[test]
+    fn lists_models_that_call_tools_with_prices_per_million() {
+        let body = json!({ "data": [
+            { "id": "openai/gpt-big", "name": "OpenAI: GPT Big", "context_length": 200000,
+              "pricing": { "prompt": "0.000005", "completion": "0.00002" }, "supported_parameters": ["tools", "max_tokens"] },
+            { "id": "anthropic/claude-opus-5.5", "name": "Anthropic: Claude Opus 5.5", "context_length": 1000000,
+              "pricing": { "prompt": "0.000005", "completion": "0.000025" }, "supported_parameters": ["tools"] },
+            { "id": "openai/gpt-small", "name": "OpenAI: GPT Small",
+              "pricing": { "prompt": "0", "completion": "0" }, "supported_parameters": ["tools"] },
+            { "id": "some/no-tools", "name": "No tools",
+              "pricing": { "prompt": "0.000001", "completion": "0.000001" }, "supported_parameters": ["max_tokens"] },
+            { "id": "openrouter/auto", "name": "Auto",
+              "pricing": { "prompt": "-1", "completion": "-1" }, "supported_parameters": ["tools"] }
+        ]});
+        let models = parse_models(&body);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["anthropic/claude-opus-5.5", "openai/gpt-small", "openai/gpt-big"]);
+        assert!((models[0].input_price - 5.0).abs() < 1e-9);
+        assert!((models[0].output_price - 25.0).abs() < 1e-9);
+        assert_eq!(models[0].context_length, 1000000);
+        assert_eq!(models[1].input_price, 0.0);
     }
 }

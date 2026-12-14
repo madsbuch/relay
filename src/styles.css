@@ -977,16 +977,6 @@ select {
   -webkit-backdrop-filter: blur(18px);
 }
 
-.waiting-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 2px 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
 .thread-reply {
   width: 100%;
   padding: 11px 14px;
@@ -1818,4 +1808,296 @@ select {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Info tips: a small "i" that shows its text in a bubble (placed by main.js). */
+.info-tip {
+  display: inline-flex;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.info-icon {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: -6px;
+  padding: 6px;
+  box-sizing: content-box;
+  border-radius: 50%;
+  background-clip: content-box;
+  border: none;
+  font: italic 600 11px/1 Georgia, "Times New Roman", serif;
+  color: var(--text-secondary);
+  background-color: var(--bg-icon-btn-hover);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.info-icon::-webkit-details-marker,
+.info-icon::marker {
+  display: none;
+  content: "";
+}
+
+.info-tip[open] > .info-icon {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.info-bubble {
+  display: none;
+}
+
+.info-pop {
+  position: fixed;
+  z-index: 100;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sheet);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: left;
+  /* A tap on the bubble closes it and reaches what's underneath, like any other tap. */
+  pointer-events: none;
+  animation: info-pop-in 0.14s ease-out;
+}
+
+.info-pop[hidden] {
+  display: none;
+}
+
+@keyframes info-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.label-with-info,
+.name-with-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.name-with-info > .person-name {
+  min-width: 0;
+}
+
+.empty-card p .info-tip {
+  margin-left: 8px;
+}
+
+/* Settings: a menu of pages, each a level deeper. */
+.settings-top {
+  gap: 10px;
+}
+
+.settings-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-back {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px 16px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-row + .settings-row {
+  border-top: 1px solid var(--border);
+}
+
+.settings-row:active:not(.static) {
+  background: var(--bg-card-hover);
+}
+
+.settings-row.static {
+  cursor: default;
+}
+
+.settings-row-single {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.settings-row-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-row-value {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 50%;
+}
+
+.settings-chevron {
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.settings-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-price {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--success);
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.model-provider {
+  margin: 10px 2px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-row.current {
+  border-color: var(--success);
+}
+
+.model-row .person-name {
+  font-size: 14px;
+}
+
+.model-row-price {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.usage-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usage-total {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.usage-stat-value {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.usage-stat-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.usage-requests {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Pages of different heights: the sheet keeps one size as you go in and out. */
+.settings-sheet {
+  min-height: min(78%, 640px);
 }

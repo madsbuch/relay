@@ -158,6 +158,17 @@ diesel::table! {
 }
 
 diesel::table! {
+    operator_usage (id) {
+        id -> Integer,
+        at -> BigInt,
+        model -> Text,
+        prompt_tokens -> BigInt,
+        completion_tokens -> BigInt,
+        cost -> Double,
+    }
+}
+
+diesel::table! {
     settings (key) {
         key -> Text,
         value -> Text,
@@ -285,6 +296,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     operator_actions,
     operator_conversations,
     operator_messages,
+    operator_usage,
     people,
     person_tags,
     reminders,

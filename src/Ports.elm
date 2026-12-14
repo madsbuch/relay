@@ -71,6 +71,9 @@ port module Ports exposing
     , onOperatorError
     , onOperatorUndone
     , onOperatorSettings
+    , loadOperatorModels
+    , onOperatorModels
+    , resetOperatorUsage
     , updateReminder
     )
 
@@ -356,6 +359,23 @@ port onOperatorConversations : (Encode.Value -> msg) -> Sub msg
 port saveOperatorSettings : Encode.Value -> Cmd msg
 
 
-{-| `{ configured, model }`: whether an API key is stored, and the model asked.
+{-| `{ configured, model, usage }`: whether an API key is stored, the model asked, and
+what the operator has cost (`{ total_cost, recent_cost, requests, prompt_tokens,
+completion_tokens, since, by_model }`).
 -}
 port onOperatorSettings : (Encode.Value -> msg) -> Sub msg
+
+
+{-| Asks OpenRouter for the models the operator can use; they come on `onOperatorModels`
+as `{ ok: [{ id, name, input_price, output_price, context_length }] }` (prices in dollars
+per million tokens) or `{ error }`.
+-}
+port loadOperatorModels : () -> Cmd msg
+
+
+port onOperatorModels : (Encode.Value -> msg) -> Sub msg
+
+
+{-| Starts the operator's cost count from zero; the new state comes on `onOperatorSettings`.
+-}
+port resetOperatorUsage : () -> Cmd msg

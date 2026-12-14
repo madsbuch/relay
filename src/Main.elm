@@ -334,6 +334,58 @@ messengerOff =
     { state = "off", name = Nothing, connected = False, encrypted = "off", threads = 0, messages = 0, error = Nothing }
 
 
+{-| The pages of Settings below its menu. Pages open on top of each other, so each is
+one step back.
+-}
+type SettingsPage
+    = AppearancePage
+    | PresetsPage
+    | PhonePage
+    | SignalPage
+    | WhatsAppPage
+    | MessengerPage
+    | NotificationsPage
+    | OperatorPage
+    | ModelPickerPage
+    | UsagePage
+
+
+{-| A model the operator can use; prices in US dollars per million tokens.
+-}
+type alias ModelInfo =
+    { id : String
+    , name : String
+    , inputPrice : Float
+    , outputPrice : Float
+    , contextLength : Int
+    }
+
+
+type ModelList
+    = ModelsNotLoaded
+    | ModelsLoading
+    | ModelsLoaded (List ModelInfo)
+    | ModelsFailed String
+
+
+{-| What the operator has cost, in US dollars, as OpenRouter reported it.
+-}
+type alias Usage =
+    { totalCost : Float
+    , recentCost : Float
+    , requests : Int
+    , promptTokens : Int
+    , completionTokens : Int
+    , since : Maybe Int
+    , byModel : List { model : String, cost : Float, requests : Int }
+    }
+
+
+noUsage : Usage
+noUsage =
+    { totalCost = 0, recentCost = 0, requests = 0, promptTokens = 0, completionTokens = 0, since = Nothing, byModel = [] }
+
+
 type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
@@ -362,6 +414,9 @@ type alias Model =
     , themePref : String
     , nowLocal : Int
     , showSettings : Bool
+
+    -- The Settings pages open, the top one first; none shows the menu.
+    , settingsPages : List SettingsPage
     , viewingImage : Maybe String
     , loading : Bool
     , error : Maybe String
@@ -393,7 +448,10 @@ type alias Model =
     , operatorConfigured : Bool
     , operatorModel : String
     , operatorKeyDraft : String
-    , operatorModelDraft : String
+    , operatorModels : ModelList
+    , modelSearch : String
+    , operatorUsage : Usage
+    , confirmUsageReset : Bool
     }
 
 
@@ -447,6 +505,7 @@ init flags =
       , themePref = flags.themePref
       , nowLocal = flags.nowLocal
       , showSettings = False
+      , settingsPages = []
       , viewingImage = Nothing
       , loading = True
       , error = Nothing
@@ -472,7 +531,10 @@ init flags =
       , operatorConfigured = False
       , operatorModel = ""
       , operatorKeyDraft = ""
-      , operatorModelDraft = ""
+      , operatorModels = ModelsNotLoaded
+      , modelSearch = ""
+      , operatorUsage = noUsage
+      , confirmUsageReset = False
       }
     , Ports.syncAndLoad ()
     )
@@ -568,6 +630,37 @@ operatorConversationDecoder =
                 )
             )
         )
+
+
+modelInfoDecoder : Decoder ModelInfo
+modelInfoDecoder =
+    Decode.map5 ModelInfo
+        (Decode.field "id" Decode.string)
+        (Decode.field "name" Decode.string)
+        (Decode.field "input_price" Decode.float)
+        (Decode.field "output_price" Decode.float)
+        (Decode.oneOf [ Decode.field "context_length" Decode.int, Decode.succeed 0 ])
+
+
+usageDecoder : Decoder Usage
+usageDecoder =
+    Decode.succeed Usage
+        |> andMap (Decode.field "total_cost" Decode.float)
+        |> andMap (Decode.field "recent_cost" Decode.float)
+        |> andMap (Decode.field "requests" Decode.int)
+        |> andMap (Decode.field "prompt_tokens" Decode.int)
+        |> andMap (Decode.field "completion_tokens" Decode.int)
+        |> andMap (Decode.field "since" (Decode.nullable Decode.int))
+        |> andMap
+            (Decode.field "by_model"
+                (Decode.list
+                    (Decode.map3 (\m c r -> { model = m, cost = c, requests = r })
+                        (Decode.field "model" Decode.string)
+                        (Decode.field "cost" Decode.float)
+                        (Decode.field "requests" Decode.int)
+                    )
+                )
+            )
 
 
 snapshotDecoder : Decoder Snapshot
@@ -753,7 +846,15 @@ type Msg
     | ReceivedOperatorConversation Encode.Value
     | ReceivedOperatorSettings Encode.Value
     | SetOperatorKeyDraft String
-    | SetOperatorModelDraft String
+    | OpenSettingsPage SettingsPage
+    | OpenSettingsAt SettingsPage
+    | SettingsBack
+    | ReceivedOperatorModels Encode.Value
+    | LoadOperatorModels
+    | SetModelSearch String
+    | PickOperatorModel String
+    | SetConfirmUsageReset Bool
+    | ResetUsage
     | SaveOperatorSettings
     | RemoveOperatorKey
     | OpenReminder Int
@@ -801,7 +902,6 @@ type Msg
     | SetConfirmUnlink Bool
     | ShareSignalCode
     | CopySignalLink
-    | OpenSignalSettings
     | ReceivedWhatsAppStatus Encode.Value
     | SetWhatsAppPhone String
     | WhatsAppLink
@@ -864,7 +964,60 @@ update msg model =
             goBackTimes steps model
 
         ToggleSettings ->
-            ( { model | showSettings = not model.showSettings }, Cmd.none )
+            let
+                opening =
+                    not model.showSettings
+            in
+            -- The models (their names and prices) are fetched once, as Settings opens.
+            if opening && model.operatorModels == ModelsNotLoaded then
+                ( { model | showSettings = True, settingsPages = [], channelMenuOpen = False, operatorModels = ModelsLoading }
+                , Ports.loadOperatorModels ()
+                )
+
+            else
+                ( { model | showSettings = opening, settingsPages = [], channelMenuOpen = False }, Cmd.none )
+
+        OpenSettingsPage page ->
+            openSettingsPage page model
+
+        OpenSettingsAt page ->
+            openSettingsPage page { model | showSettings = True, settingsPages = [], channelMenuOpen = False }
+
+        SettingsBack ->
+            ( { model | settingsPages = List.drop 1 model.settingsPages, confirmUsageReset = False }, Cmd.none )
+
+        LoadOperatorModels ->
+            ( { model | operatorModels = ModelsLoading }, Ports.loadOperatorModels () )
+
+        ReceivedOperatorModels value ->
+            ( { model
+                | operatorModels =
+                    case Decode.decodeValue (Decode.field "ok" (Decode.list modelInfoDecoder)) value of
+                        Ok list ->
+                            ModelsLoaded list
+
+                        Err _ ->
+                            ModelsFailed
+                                (Decode.decodeValue (Decode.field "error" Decode.string) value
+                                    |> Result.withDefault "Couldn't load OpenRouter's models."
+                                )
+              }
+            , Cmd.none
+            )
+
+        SetModelSearch query ->
+            ( { model | modelSearch = query }, Cmd.none )
+
+        PickOperatorModel id ->
+            ( { model | operatorModel = id, settingsPages = List.drop 1 model.settingsPages, modelSearch = "" }
+            , Ports.saveOperatorSettings (Encode.object [ ( "model", Encode.string id ) ])
+            )
+
+        SetConfirmUsageReset on ->
+            ( { model | confirmUsageReset = on }, Cmd.none )
+
+        ResetUsage ->
+            ( { model | confirmUsageReset = False }, Ports.resetOperatorUsage () )
 
         SetTheme pref ->
             ( { model | themePref = pref }, Ports.setTheme pref )
@@ -1249,15 +1402,19 @@ update msg model =
         ReceivedOperatorSettings value ->
             case
                 Decode.decodeValue
-                    (Decode.map2 Tuple.pair (Decode.field "configured" Decode.bool) (Decode.field "model" Decode.string))
+                    (Decode.map3 (\a b c -> ( a, b, c ))
+                        (Decode.field "configured" Decode.bool)
+                        (Decode.field "model" Decode.string)
+                        (Decode.oneOf [ Decode.field "usage" usageDecoder, Decode.succeed noUsage ])
+                    )
                     value
             of
-                Ok ( configured, modelName ) ->
+                Ok ( configured, modelName, usage ) ->
                     ( { model
                         | operatorConfigured = configured
                         , operatorModel = modelName
                         , operatorKeyDraft = ""
-                        , operatorModelDraft = modelName
+                        , operatorUsage = usage
                       }
                     , Cmd.none
                     )
@@ -1268,28 +1425,16 @@ update msg model =
         SetOperatorKeyDraft draft ->
             ( { model | operatorKeyDraft = draft }, Cmd.none )
 
-        SetOperatorModelDraft draft ->
-            ( { model | operatorModelDraft = draft }, Cmd.none )
-
         SaveOperatorSettings ->
             let
                 key =
                     String.trim model.operatorKeyDraft
             in
-            ( model
-            , Ports.saveOperatorSettings
-                (Encode.object
-                    -- An empty key field leaves the stored key as it is.
-                    ((if String.isEmpty key then
-                        []
+            if String.isEmpty key then
+                ( model, Cmd.none )
 
-                      else
-                        [ ( "key", Encode.string key ) ]
-                     )
-                        ++ [ ( "model", Encode.string (String.trim model.operatorModelDraft) ) ]
-                    )
-                )
-            )
+            else
+                ( model, Ports.saveOperatorSettings (Encode.object [ ( "key", Encode.string key ) ]) )
 
         RemoveOperatorKey ->
             ( model, Ports.saveOperatorSettings (Encode.object [ ( "key", Encode.string "" ) ]) )
@@ -1693,9 +1838,6 @@ update msg model =
             ( model, Maybe.map Ports.copyText model.signal.linkUrl |> Maybe.withDefault Cmd.none )
 
         -- Opens Settings (Signal's, Messenger's and the rest are there).
-        OpenSignalSettings ->
-            ( { model | showSettings = True, channelMenuOpen = False }, Cmd.none )
-
         OpenChat channel key ->
             ( model, Ports.openChat (Encode.object [ ( "channel", Encode.string channel ), ( "threadKey", Encode.string key ) ]) )
 
@@ -1796,6 +1938,30 @@ update msg model =
 
 
 
+{-| Opens a Settings page on top of the one showing. The operator's pages fetch
+OpenRouter's models (with their prices) if they aren't there yet.
+-}
+openSettingsPage : SettingsPage -> Model -> ( Model, Cmd Msg )
+openSettingsPage page model =
+    let
+        next =
+            { model | settingsPages = page :: model.settingsPages, confirmUsageReset = False }
+    in
+    case ( page, model.operatorModels ) of
+        ( OperatorPage, ModelsNotLoaded ) ->
+            ( { next | operatorModels = ModelsLoading }, Ports.loadOperatorModels () )
+
+        ( ModelPickerPage, ModelsNotLoaded ) ->
+            ( { next | operatorModels = ModelsLoading }, Ports.loadOperatorModels () )
+
+        ( ModelPickerPage, ModelsFailed _ ) ->
+            ( { next | operatorModels = ModelsLoading }, Ports.loadOperatorModels () )
+
+        _ ->
+            ( next, Cmd.none )
+
+
+
 -- NAVIGATION
 --
 -- Android's back button walks the WebView's history (Tauri's AppPlugin calls
@@ -1845,6 +2011,7 @@ navDepth model =
         + count (model.newMessageTo /= Nothing)
         + screens
         + count model.showSettings
+        + List.length model.settingsPages
         + count (model.viewingImage /= Nothing)
 
 
@@ -1894,6 +2061,9 @@ goBack : Model -> ( Model, Cmd Msg )
 goBack model =
     if model.viewingImage /= Nothing then
         ( { model | viewingImage = Nothing }, Cmd.none )
+
+    else if not (List.isEmpty model.settingsPages) then
+        ( { model | settingsPages = List.drop 1 model.settingsPages, confirmUsageReset = False }, Cmd.none )
 
     else if model.showSettings then
         ( { model | showSettings = False }, Cmd.none )
@@ -2003,6 +2173,7 @@ subscriptions _ =
         , Ports.onOperatorError ReceivedOperatorError
         , Ports.onOperatorUndone ReceivedOperatorUndone
         , Ports.onOperatorSettings ReceivedOperatorSettings
+        , Ports.onOperatorModels ReceivedOperatorModels
         , Ports.onOperatorConversations ReceivedOperatorConversations
         , Ports.onOperatorConversation ReceivedOperatorConversation
         ]
@@ -2177,12 +2348,11 @@ viewOperator model =
     in
     if not model.operatorConfigured then
         div [ class "card operator-setup" ]
-            [ div []
+            [ div [ class "name-with-info" ]
                 [ p [ class "banner-warn-title" ] [ text "Operator" ]
-                , p [ class "person-sub wrap" ]
-                    [ text "Write \"chatted with Mona yesterday\" and it's logged. Ask about your relations, set reminders. Needs an OpenRouter API key." ]
+                , infoTip "Write \"chatted with Mona yesterday\" and it's logged. Ask about your relations, set reminders. Needs an OpenRouter API key."
                 ]
-            , button [ class "btn-secondary", onClick ToggleSettings ] [ text "Set up" ]
+            , button [ class "btn-secondary", onClick (OpenSettingsAt OperatorPage) ] [ text "Set up" ]
             ]
 
     else
@@ -2299,9 +2469,9 @@ viewMonitor model =
         [ viewOperator model
         , if not perms.contacts then
             div [ class "banner-warn" ]
-                [ div []
+                [ div [ class "name-with-info" ]
                     [ p [ class "banner-warn-title" ] [ text "Connect your contact book" ]
-                    , p [ class "banner-warn-sub" ] [ text "Relay reads your phone's contacts directly — nothing to import." ]
+                    , infoTip "Relay reads your phone's contacts directly — nothing to import."
                     ]
                 , button [ class "btn-primary", onClick (RequestPermission "contacts") ] [ text "Allow" ]
                 ]
@@ -2310,11 +2480,11 @@ viewMonitor model =
             text ""
         , if perms.contacts && (not perms.sms || not perms.calls) then
             div [ class "banner-warn" ]
-                [ div []
+                [ div [ class "name-with-info" ]
                     [ p [ class "banner-warn-title" ] [ text "Connect phone channels" ]
-                    , p [ class "banner-warn-sub" ] [ text "Grant SMS & Call Log access to build each person's history." ]
+                    , infoTip "Grant SMS & Call Log access to build each person's history."
                     ]
-                , button [ class "btn-primary", onClick ToggleSettings ] [ text "Setup" ]
+                , button [ class "btn-primary", onClick (OpenSettingsAt PhonePage) ] [ text "Set up" ]
                 ]
 
           else
@@ -2338,7 +2508,7 @@ viewMonitor model =
                 ]
             , if List.isEmpty duePeople then
                 div [ class "empty-card" ]
-                    [ p [] [ text "All caught up. Set a check-in cadence on anyone in People to keep them warm." ] ]
+                    [ p [] [ text "All caught up.", infoTip "Set a check-in cadence on anyone in People to keep them warm." ] ]
 
               else
                 div [ class "card-list" ] (List.map (viewPersonRow model) duePeople)
@@ -2349,8 +2519,8 @@ viewMonitor model =
                 , span [ class "section-count mono" ] [ text (String.fromInt (List.length openReminders)) ]
                 ]
             , if List.isEmpty openReminders then
-                div [ class "empty-state" ]
-                    [ p [] [ text "Nothing to follow up. Add reminders from a person's page." ] ]
+                div [ class "empty-card" ]
+                    [ p [] [ text "Nothing to follow up.", infoTip "Add reminders from a person's page." ] ]
 
               else
                 div [ class "card-list" ] (List.map (viewReminderRow model True) openReminders)
@@ -2362,7 +2532,7 @@ viewMonitor model =
                 ]
             , if List.isEmpty recentPeople then
                 div [ class "empty-card" ]
-                    [ p [] [ text "Recent SMS, calls, and logged check-ins will appear here." ] ]
+                    [ p [] [ text "Nothing yet.", infoTip "Recent texts, calls, chats and logged check-ins appear here." ] ]
 
               else
                 div [ class "card-list" ] (List.map (viewPersonRow model) recentPeople)
@@ -3332,9 +3502,9 @@ viewSmsThread model thread =
         , if not perms.sms && isSmsTarget then
             main_ [ class "scroll-body" ]
                 [ div [ class "banner-warn" ]
-                    [ div []
+                    [ div [ class "name-with-info" ]
                         [ p [ class "banner-warn-title" ] [ text "Connect text messages" ]
-                        , p [ class "banner-warn-sub" ] [ text "Allow SMS access to read your conversations right here in Relay." ]
+                        , infoTip "Allow SMS access to read your conversations right here in Relay."
                         ]
                     , button [ class "btn-primary", onClick (RequestPermission "sms") ] [ text "Allow" ]
                     ]
@@ -3345,8 +3515,7 @@ viewSmsThread model thread =
                 [ class "thread-scroll", id "sms-thread-scroll" ]
                 (viewThreadItems model threadTitle thread multiNumber)
         , footer [ class "thread-footer" ]
-            [ viewWaitingBar model thread.target
-            , viewComposer model thread reply
+            [ viewComposer model thread reply
             ]
         ]
 
@@ -4014,7 +4183,7 @@ personActions model person =
                         cannot "No Messenger chat with them in your inbox. Relay matches chats to people by their name as in Contacts."
 
                     else if not perms.messenger then
-                        Err { reason = "Messenger isn't installed, and Relay isn't logged in to it.", fix = Just ( "Set up", OpenSignalSettings ) }
+                        Err { reason = "Messenger isn't installed, and Relay isn't logged in to it.", fix = Just ( "Set up", OpenSettingsAt MessengerPage ) }
 
                     else if not perms.chats then
                         Err
@@ -4025,7 +4194,7 @@ personActions model person =
                     else
                         Err
                             { reason = "No Messenger chat with them yet. Relay learns chats from Messenger's notifications, or from your whole inbox once logged in."
-                            , fix = Just ( "Set up", OpenSignalSettings )
+                            , fix = Just ( "Set up", OpenSettingsAt MessengerPage )
                             }
 
         signal =
@@ -4035,7 +4204,7 @@ personActions model person =
 
                 Nothing ->
                     if model.signal.state /= "linked" then
-                        Err { reason = "Signal isn't linked to Relay.", fix = Just ( "Set up", OpenSignalSettings ) }
+                        Err { reason = "Signal isn't linked to Relay.", fix = Just ( "Set up", OpenSettingsAt SignalPage ) }
 
                     else if List.isEmpty person.phones then
                         cannot "No phone number for them in Contacts to look up on Signal."
@@ -4188,26 +4357,6 @@ waitingOnYou model =
         |> List.sortBy .atLocal
 
 
-{-| The waiting conversations behind an open thread (a person's texts can span numbers),
-waiting or not yet due.
--}
-waitingInThread : Model -> ThreadTarget -> List Conversation
-waitingInThread model target =
-    let
-        matches c =
-            case target of
-                ChatThread channel key ->
-                    c.channel == channel && c.threadKey == key
-
-                ConversationThread threadId address ->
-                    c.channel == "sms" && ((threadId > 0 && c.threadId == threadId) || c.address == address)
-
-                PersonThread key ->
-                    c.channel == "sms" && (personForAddress model.snapshot.people c.address |> Maybe.map .lookupKey) == Just key
-    in
-    model.conversations |> List.filter (\c -> c.replyDueAt /= Nothing && matches c)
-
-
 viewWaitingRow : Model -> Conversation -> Html Msg
 viewWaitingRow model convo =
     article [ class "card card-interactive convo-row", onClick (OpenConversation convo) ]
@@ -4232,22 +4381,6 @@ viewWaitingRow model convo =
                 ]
             ]
         ]
-
-
-{-| In a thread they wrote last in: say so, and let it be marked over.
--}
-viewWaitingBar : Model -> ThreadTarget -> Html Msg
-viewWaitingBar model target =
-    case waitingInThread model target of
-        [] ->
-            text ""
-
-        waiting ->
-            div [ class "waiting-bar" ]
-                [ span [] [ text "They wrote last" ]
-                , button [ class "link-btn", onClick (ConversationOver (List.map .categoryKey waiting)) ]
-                    [ text "Conversation over" ]
-                ]
 
 
 {-| Waiting conversations for the to-do notification, each from when it falls due.
@@ -4681,9 +4814,9 @@ viewMessages model =
 
         permissionBanner titleText sub buttonText msg =
             div [ class "banner-warn" ]
-                [ div []
+                [ div [ class "name-with-info" ]
                     [ p [ class "banner-warn-title" ] [ text titleText ]
-                    , p [ class "banner-warn-sub" ] [ text sub ]
+                    , infoTip sub
                     ]
                 , button [ class "btn-primary", onClick msg ] [ text buttonText ]
                 ]
@@ -4701,14 +4834,18 @@ viewMessages model =
 
           else
             div [ class "card section default-sms-card" ]
-                [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
-                , p [ class "person-sub wrap" ]
-                    [ text "Receive, read and reply to texts here, with notifications. Picture messages (MMS) work too; chat features (RCS) aren't supported." ]
-                , if String.isEmpty perms.defaultSmsApp then
-                    text ""
+                [ div [ class "name-with-info" ]
+                    [ p [ class "banner-warn-title" ] [ text "Make Relay your SMS app" ]
+                    , infoTip
+                        ("Receive, read and reply to texts here, with notifications. Picture messages (MMS) work too; chat features (RCS) aren't supported."
+                            ++ (if String.isEmpty perms.defaultSmsApp then
+                                    ""
 
-                  else
-                    p [ class "person-sub wrap" ] [ text ("Android's SMS app now: " ++ perms.defaultSmsApp) ]
+                                else
+                                    " Android's SMS app now: " ++ perms.defaultSmsApp ++ "."
+                               )
+                        )
+                    ]
                 , div [ class "topbar-row" ]
                     [ button [ class "link-btn", onClick OpenDefaultAppsSettings ] [ text "Default apps settings" ]
                     , button [ class "btn-primary", onClick RequestDefaultSms ] [ text "Make default" ]
@@ -4737,13 +4874,16 @@ viewMessages model =
           else if model.channelFilter == "signal" && model.signal.state /= "linked" then
             div [ class "empty-card" ]
                 [ p [] [ text "Signal isn't linked yet." ]
-                , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Link Signal" ]
+                , button [ class "btn-primary", onClick (OpenSettingsAt SignalPage) ] [ text "Link Signal" ]
                 ]
 
           else if isChatChannel model.channelFilter && not (chatChannelOn model model.channelFilter) && List.isEmpty shown then
             div [ class "empty-card" ]
-                [ p [] [ text ("Relay reads " ++ channelName model.channelFilter ++ " from its notifications. Turn on notification access to try it.") ]
-                , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Set up" ]
+                [ p []
+                    [ text (channelName model.channelFilter ++ " isn't on.")
+                    , infoTip ("Relay reads " ++ channelName model.channelFilter ++ " from its notifications, or links to it in Settings. Turn on notification access to try it.")
+                    ]
+                , button [ class "btn-primary", onClick (OpenSettingsAt NotificationsPage) ] [ text "Set up" ]
                 ]
 
           else if List.isEmpty shown then
@@ -4870,7 +5010,13 @@ viewChannelMenu model =
                     )
                 , onClick
                     (if notLinked then
-                        OpenSignalSettings
+                        OpenSettingsAt
+                            (if key == "signal" then
+                                SignalPage
+
+                             else
+                                NotificationsPage
+                            )
 
                      else
                         SetChannelFilter key
@@ -5264,134 +5410,705 @@ conversationTime nowLocal atLocal =
 viewSettingsSheet : Model -> Html Msg
 viewSettingsSheet model =
     let
-        perms =
-            model.snapshot.permissions
+        ( titleText, key, body ) =
+            case model.settingsPages of
+                [] ->
+                    ( "Settings", "menu", viewSettingsMenu model )
+
+                page :: _ ->
+                    ( settingsPageTitle page, settingsPageTitle page, viewSettingsPage model page )
     in
     div [ class "sheet-backdrop", onClick ToggleSettings ]
         [ div
-            [ class "sheet"
+            [ class "sheet settings-sheet"
             , Html.Events.stopPropagationOn "click" (Decode.succeed ( DismissError, True ))
             ]
             [ div [ class "sheet-handle" ] []
-            , div [ class "topbar-row" ]
-                [ h2 [ class "brand-title" ] [ text "Settings & Channels" ]
+            , div [ class "topbar-row settings-top" ]
+                [ if List.isEmpty model.settingsPages then
+                    text ""
+
+                  else
+                    button [ class "icon-btn settings-back", onClick SettingsBack, attribute "aria-label" "Back" ] [ text "‹" ]
+                , h2 [ class "brand-title settings-title" ] [ text titleText ]
                 , button [ class "btn-secondary", onClick ToggleSettings ] [ text "Done" ]
                 ]
-            , div [ class "section" ]
-                [ span [ class "section-label" ] [ text "Appearance" ]
-                , div [ class "chip-row" ]
-                    [ filterChip "System" (model.themePref == "system") (SetTheme "system")
-                    , filterChip "Dark" (model.themePref == "dark") (SetTheme "dark")
-                    , filterChip "Light" (model.themePref == "light") (SetTheme "light")
-                    ]
-                ]
-            , div [ class "section" ]
-                [ span [ class "section-label" ] [ text "Check-in Presets" ]
-                , p [ class "person-sub wrap" ] [ text "The cadence choices offered on each person. Removing one keeps it for people already using it." ]
-                , if List.isEmpty model.snapshot.cadencePresets then
-                    text ""
 
-                  else
-                    div [ class "chip-row chip-row-wrap" ]
-                        (List.map
-                            (\days ->
-                                button [ class "pill", onClick (RemovePreset days), title "Remove preset" ]
-                                    [ text (formatCadence days ++ " ×") ]
-                            )
-                            model.snapshot.cadencePresets
-                        )
-                , Html.form [ class "inline-form", onSubmit SubmitPreset ]
-                    [ input
-                        [ type_ "text"
-                        , class "input"
-                        , placeholder "Add preset: 21, 3w, 6m, 1y…"
-                        , value model.presetDraft
-                        , onInput SetPresetDraft
-                        , attribute "inputmode" "text"
-                        ]
-                        []
-                    , button
-                        [ type_ "submit"
-                        , class "btn-secondary"
-                        , disabled (parseCadence model.presetDraft == Nothing)
-                        ]
-                        [ text
-                            (case parseCadence model.presetDraft of
-                                Just days ->
-                                    "Add " ++ formatCadence days
-
-                                Nothing ->
-                                    "Add"
-                            )
-                        ]
-                    ]
-                ]
-            , div [ class "section" ]
-                [ span [ class "section-label" ] [ text "Phone Channels" ]
-                , viewPermRow "Contact Book" "Read people directly from Android Contacts" perms.contacts "contacts"
-                , viewPermRow "Text Messages (SMS)" "Read SMS conversation history & recency" perms.sms "sms"
-                , viewPermRow "Call Log" "Read call history & durations" perms.calls "calls"
-                ]
-            , viewSignalSettings model
-            , viewWhatsAppSettings model
-            , viewMessengerSettings model
-            , viewChatSettings perms
-            , viewOperatorSettings model
+            -- Keyed by page, so nothing (an open info tip, a half-typed field) carries over.
+            , Keyed.node "div" [ class "settings-body" ] [ ( key, div [ class "settings-body" ] body ) ]
             ]
         ]
 
 
-{-| The operator's model: an OpenRouter API key (kept on the phone, never shown again)
-and which model to ask.
+settingsPageTitle : SettingsPage -> String
+settingsPageTitle page =
+    case page of
+        AppearancePage ->
+            "Appearance"
+
+        PresetsPage ->
+            "Check-in presets"
+
+        PhonePage ->
+            "Phone"
+
+        SignalPage ->
+            "Signal"
+
+        WhatsAppPage ->
+            "WhatsApp"
+
+        MessengerPage ->
+            "Messenger"
+
+        NotificationsPage ->
+            "From notifications"
+
+        OperatorPage ->
+            "Operator"
+
+        ModelPickerPage ->
+            "Model"
+
+        UsagePage ->
+            "Usage"
+
+
+{-| Settings' first level: one row per page, each with where it stands.
 -}
-viewOperatorSettings : Model -> Html Msg
+viewSettingsMenu : Model -> List (Html Msg)
+viewSettingsMenu model =
+    let
+        perms =
+            model.snapshot.permissions
+
+        row page label value =
+            button [ type_ "button", class "settings-row", onClick (OpenSettingsPage page) ]
+                [ span [ class "settings-row-label" ] [ text label ]
+                , span [ class "settings-row-value" ] [ text value ]
+                , span [ class "settings-chevron" ] [ text "›" ]
+                ]
+
+        group label rows =
+            div [ class "section" ]
+                [ span [ class "section-label" ] [ text label ]
+                , div [ class "settings-group" ] rows
+                ]
+
+        linkState state =
+            case state of
+                "linked" ->
+                    "Linked"
+
+                "linking" ->
+                    "Linking…"
+
+                "starting" ->
+                    "Starting…"
+
+                "error" ->
+                    "Needs attention"
+
+                _ ->
+                    "Off"
+
+        messengerState =
+            case model.messenger.state of
+                "off" ->
+                    "Off"
+
+                "error" ->
+                    "Needs attention"
+
+                "logging_in" ->
+                    "Logging in…"
+
+                "connecting" ->
+                    "Connecting…"
+
+                "starting" ->
+                    "Starting…"
+
+                _ ->
+                    "On"
+
+        phoneOn =
+            List.length (List.filter identity [ perms.contacts, perms.sms, perms.calls ])
+
+        onOff on =
+            if on then
+                "On"
+
+            else
+                "Off"
+    in
+    [ group "General"
+        [ row AppearancePage
+            "Appearance"
+            (case model.themePref of
+                "dark" ->
+                    "Dark"
+
+                "light" ->
+                    "Light"
+
+                _ ->
+                    "System"
+            )
+        , row PresetsPage "Check-in presets" (String.fromInt (List.length model.snapshot.cadencePresets))
+        ]
+    , group "Channels"
+        [ row PhonePage
+            "Phone"
+            (if phoneOn == 3 then
+                "Connected"
+
+             else
+                String.fromInt phoneOn ++ " of 3"
+            )
+        , row SignalPage "Signal" (linkState model.signal.state)
+        , row WhatsAppPage "WhatsApp" (linkState model.whatsapp.state)
+        , row MessengerPage "Messenger" messengerState
+        , row NotificationsPage "From notifications" (onOff perms.chats)
+        ]
+    , group "Operator"
+        [ row OperatorPage
+            "Model & key"
+            (if model.operatorConfigured then
+                modelShortName model model.operatorModel
+
+             else
+                "Not set up"
+            )
+        , row UsagePage "Usage" (formatUsd model.operatorUsage.totalCost)
+        ]
+    ]
+
+
+viewSettingsPage : Model -> SettingsPage -> List (Html Msg)
+viewSettingsPage model page =
+    let
+        perms =
+            model.snapshot.permissions
+    in
+    case page of
+        AppearancePage ->
+            [ div [ class "chip-row" ]
+                [ filterChip "System" (model.themePref == "system") (SetTheme "system")
+                , filterChip "Dark" (model.themePref == "dark") (SetTheme "dark")
+                , filterChip "Light" (model.themePref == "light") (SetTheme "light")
+                ]
+            ]
+
+        PresetsPage ->
+            [ labelWithInfo "Presets" "The cadence choices offered on each person. Removing one keeps it for people already using it."
+            , if List.isEmpty model.snapshot.cadencePresets then
+                text ""
+
+              else
+                div [ class "chip-row chip-row-wrap" ]
+                    (List.map
+                        (\days ->
+                            button [ class "pill", onClick (RemovePreset days), title "Remove preset" ]
+                                [ text (formatCadence days ++ " ×") ]
+                        )
+                        model.snapshot.cadencePresets
+                    )
+            , Html.form [ class "inline-form", onSubmit SubmitPreset ]
+                [ input
+                    [ type_ "text"
+                    , class "input"
+                    , placeholder "21, 3w, 6m, 1y…"
+                    , value model.presetDraft
+                    , onInput SetPresetDraft
+                    , attribute "inputmode" "text"
+                    ]
+                    []
+                , button
+                    [ type_ "submit"
+                    , class "btn-secondary"
+                    , disabled (parseCadence model.presetDraft == Nothing)
+                    ]
+                    [ text
+                        (case parseCadence model.presetDraft of
+                            Just days ->
+                                "Add " ++ formatCadence days
+
+                            Nothing ->
+                                "Add"
+                        )
+                    ]
+                ]
+            ]
+
+        PhonePage ->
+            [ viewPermRow "Contact book" "Reads people directly from Android Contacts. Nothing is imported or copied off the phone." perms.contacts "contacts"
+            , viewPermRow "Text messages" "Reads SMS conversations, to show them and to know when you were last in touch." perms.sms "sms"
+            , viewPermRow "Call log" "Reads call history and durations, to know when you were last in touch." perms.calls "calls"
+            ]
+
+        SignalPage ->
+            [ viewSignalSettings model ]
+
+        WhatsAppPage ->
+            [ viewWhatsAppSettings model ]
+
+        MessengerPage ->
+            [ viewMessengerSettings model ]
+
+        NotificationsPage ->
+            [ viewChatSettings perms ]
+
+        OperatorPage ->
+            viewOperatorSettings model
+
+        ModelPickerPage ->
+            viewModelPicker model
+
+        UsagePage ->
+            viewUsage model
+
+
+{-| A small "i" that shows `body` when tapped; tapping anywhere else hides it. main.js
+shows the text in a bubble placed on screen (`details.info-tip`).
+-}
+infoTip : String -> Html msg
+infoTip body =
+    Html.node "details"
+        [ class "info-tip" ]
+        [ Html.node "summary" [ class "info-icon", attribute "aria-label" "More info" ] [ text "i" ]
+        , div [ class "info-bubble" ] [ text body ]
+        ]
+
+
+labelWithInfo : String -> String -> Html msg
+labelWithInfo label body =
+    div [ class "label-with-info" ] [ span [ class "section-label" ] [ text label ], infoTip body ]
+
+
+{-| A settings card: a title with its info tip, a short status line, and an action.
+-}
+settingsCard : String -> String -> String -> Html Msg -> Html Msg
+settingsCard titleText sub info action =
+    div [ class "card person-row" ]
+        [ div [ class "person-info" ]
+            [ div [ class "name-with-info" ]
+                [ span [ class "person-name" ] [ text titleText ]
+                , if String.isEmpty info then
+                    text ""
+
+                  else
+                    infoTip info
+                ]
+            , if String.isEmpty sub then
+                text ""
+
+              else
+                div [ class "person-sub wrap" ] [ text sub ]
+            ]
+        , action
+        ]
+
+
+{-| The operator's model: an OpenRouter API key (kept on the phone, never shown again),
+which model to ask, and what it has cost.
+-}
+viewOperatorSettings : Model -> List (Html Msg)
 viewOperatorSettings model =
     let
-        changed =
-            not (String.isEmpty (String.trim model.operatorKeyDraft))
-                || (String.trim model.operatorModelDraft /= model.operatorModel)
+        current =
+            findModel model model.operatorModel
     in
-    div [ class "section" ]
-        [ span [ class "section-label" ] [ text "Operator" ]
-        , p [ class "person-sub wrap" ]
-            [ text "The operator on Monitor logs, looks up and reminds from what you write. It asks a model through OpenRouter with your own API key. What you write to it and what it looks up (names, tags, dates, counts, your logged notes) is sent there; the text of your messages is not." ]
-        , Html.form [ class "operator-settings", onSubmit SaveOperatorSettings ]
-            [ input
-                [ type_ "password"
-                , class "input"
-                , placeholder
-                    (if model.operatorConfigured then
-                        "API key saved · paste a new one to replace it"
+    [ labelWithInfo "Model"
+        "The operator on Monitor logs, looks up and reminds from what you write. It asks a model through OpenRouter with your own API key. What you write to it and what it looks up (names, tags, dates, counts, your logged notes) is sent there; the text of your messages is not."
+    , button [ type_ "button", class "card settings-pick", onClick (OpenSettingsPage ModelPickerPage) ]
+        [ div [ class "person-info" ]
+            [ div [ class "person-name" ] [ text (modelShortName model model.operatorModel) ]
+            , div [ class "person-sub mono" ] [ text model.operatorModel ]
+            , case current of
+                Just info ->
+                    div [ class "model-price" ] [ text (priceLine info) ]
 
-                     else
-                        "OpenRouter API key (sk-or-…)"
-                    )
-                , value model.operatorKeyDraft
-                , onInput SetOperatorKeyDraft
-                , attribute "autocomplete" "off"
-                ]
-                []
-            , input
-                [ type_ "text"
-                , class "input mono"
-                , placeholder "Model, e.g. anthropic/claude-opus-5.5"
-                , value model.operatorModelDraft
-                , onInput SetOperatorModelDraft
-                , attribute "autocapitalize" "off"
-                , attribute "autocomplete" "off"
-                , attribute "spellcheck" "false"
-                ]
-                []
-            , div [ class "chip-row" ]
-                [ button [ type_ "submit", class "btn-primary", disabled (not changed) ] [ text "Save" ]
-                , if model.operatorConfigured then
-                    button [ type_ "button", class "btn-secondary", onClick RemoveOperatorKey ] [ text "Remove key" ]
-
-                  else
+                Nothing ->
                     text ""
-                ]
+            ]
+        , span [ class "settings-chevron" ] [ text "›" ]
+        ]
+    , labelWithInfo "OpenRouter API key" "Create one at openrouter.ai/keys. It's kept in Relay's database on this phone and never shown again."
+    , Html.form [ class "operator-settings", onSubmit SaveOperatorSettings ]
+        [ input
+            [ type_ "password"
+            , class "input"
+            , placeholder
+                (if model.operatorConfigured then
+                    "Saved · paste a new one to replace it"
+
+                 else
+                    "sk-or-…"
+                )
+            , value model.operatorKeyDraft
+            , onInput SetOperatorKeyDraft
+            , attribute "autocomplete" "off"
+            ]
+            []
+        , div [ class "chip-row" ]
+            [ button [ type_ "submit", class "btn-primary", disabled (String.isEmpty (String.trim model.operatorKeyDraft)) ] [ text "Save key" ]
+            , if model.operatorConfigured then
+                button [ type_ "button", class "btn-secondary", onClick RemoveOperatorKey ] [ text "Remove key" ]
+
+              else
+                text ""
             ]
         ]
+    , button [ type_ "button", class "settings-row settings-row-single", onClick (OpenSettingsPage UsagePage) ]
+        [ span [ class "settings-row-label" ] [ text "Spent so far" ]
+        , span [ class "settings-row-value mono" ] [ text (formatUsd model.operatorUsage.totalCost) ]
+        , span [ class "settings-chevron" ] [ text "›" ]
+        ]
+    ]
+
+
+{-| OpenRouter's models that can use tools, with their prices; tapping one picks it.
+-}
+viewModelPicker : Model -> List (Html Msg)
+viewModelPicker model =
+    let
+        query =
+            String.toLower (String.trim model.modelSearch)
+
+        matches info =
+            String.isEmpty query
+                || String.contains query (String.toLower info.id)
+                || String.contains query (String.toLower info.name)
+
+        modelRow info =
+            button
+                [ type_ "button"
+                , classList [ ( "model-row", True ), ( "current", info.id == model.operatorModel ) ]
+                , onClick (PickOperatorModel info.id)
+                ]
+                [ div [ class "person-info" ]
+                    [ div [ class "person-name" ] [ text (displayName info) ]
+                    , div [ class "person-sub mono" ] [ text info.id ]
+                    ]
+                , div [ class "model-row-price" ]
+                    [ span [ class "mono" ] [ text (pricePair info) ]
+                    , if info.id == model.operatorModel then
+                        span [ class "pill pill-ok" ] [ text "In use" ]
+
+                      else
+                        text ""
+                    ]
+                ]
+
+        grouped list =
+            List.foldl
+                (\info ( acc, last ) ->
+                    let
+                        provider =
+                            providerOf info.id
+                    in
+                    if Just provider == last then
+                        ( modelRow info :: acc, last )
+
+                    else
+                        ( modelRow info :: div [ class "model-provider" ] [ text provider ] :: acc, Just provider )
+                )
+                ( [], Nothing )
+                list
+                |> Tuple.first
+                |> List.reverse
+
+        custom =
+            String.trim model.modelSearch
+
+        useCustom known =
+            if String.contains "/" custom && not (List.any (\m -> m.id == custom) known) then
+                button [ type_ "button", class "btn-secondary", onClick (PickOperatorModel custom) ]
+                    [ text ("Use “" ++ custom ++ "”") ]
+
+            else
+                text ""
+    in
+    [ labelWithInfo "Price in / out per million tokens"
+        "OpenRouter's prices in US dollars: in is what Relay sends (your line, the conversation so far and what the tools found), out is what the model writes. One question usually takes a few steps of a few thousand tokens each. Only models that can use tools are listed: the operator needs them."
+    , input
+        [ type_ "search"
+        , class "input"
+        , placeholder "Search models or type an id (provider/model)"
+        , value model.modelSearch
+        , onInput SetModelSearch
+        , attribute "autocapitalize" "off"
+        , attribute "autocomplete" "off"
+        , attribute "spellcheck" "false"
+        ]
+        []
+    ]
+        ++ (case model.operatorModels of
+                ModelsLoaded list ->
+                    let
+                        shown =
+                            List.filter matches list
+                    in
+                    [ useCustom list
+                    , if List.isEmpty shown then
+                        div [ class "empty-card" ] [ p [] [ text "No model matches." ] ]
+
+                      else
+                        div [ class "model-list" ] (grouped shown)
+                    ]
+
+                ModelsFailed message ->
+                    [ p [ class "search-note wrap" ] [ text message ]
+                    , div [ class "chip-row" ]
+                        [ button [ type_ "button", class "btn-secondary", onClick LoadOperatorModels ] [ text "Try again" ]
+                        , useCustom []
+                        ]
+                    ]
+
+                _ ->
+                    [ div [ class "empty-card" ] [ p [] [ text "Loading OpenRouter's models…" ] ] ]
+           )
+
+
+{-| What the operator has cost, from what OpenRouter reported for each request.
+-}
+viewUsage : Model -> List (Html Msg)
+viewUsage model =
+    let
+        usage =
+            model.operatorUsage
+
+        stat label value =
+            div [ class "usage-stat" ]
+                [ span [ class "usage-stat-value mono" ] [ text value ]
+                , span [ class "usage-stat-label" ] [ text label ]
+                ]
+    in
+    [ div [ class "card usage-hero" ]
+        [ span [ class "usage-total mono" ] [ text (formatUsd usage.totalCost) ]
+        , div [ class "name-with-info" ]
+            [ span [ class "person-sub" ]
+                [ text
+                    (case usage.since of
+                        Just since ->
+                            "Spent on the operator since " ++ longDate (isoDate (since // dayMs))
+
+                        Nothing ->
+                            "Spent on the operator"
+                    )
+                ]
+            , infoTip "The cost of every request the operator made, as OpenRouter reported it, in US dollars. Your OpenRouter account lists the same charges under Activity."
+            ]
+        ]
+    , div [ class "usage-grid" ]
+        [ stat "Last 30 days" (formatUsd usage.recentCost)
+        , stat "Requests" (String.fromInt usage.requests)
+        , stat "Tokens in" (formatTokens usage.promptTokens)
+        , stat "Tokens out" (formatTokens usage.completionTokens)
+        ]
+    , if List.isEmpty usage.byModel then
+        text ""
+
+      else
+        div [ class "section" ]
+            [ span [ class "section-label" ] [ text "By model" ]
+            , div [ class "settings-group" ]
+                (List.map
+                    (\m ->
+                        div [ class "settings-row static" ]
+                            [ span [ class "settings-row-label" ]
+                                [ text (modelShortName model m.model)
+                                , span [ class "usage-requests" ] [ text (" · " ++ String.fromInt m.requests) ]
+                                ]
+                            , span [ class "settings-row-value mono" ] [ text (formatUsd m.cost) ]
+                            ]
+                    )
+                    usage.byModel
+                )
+            ]
+    , if usage.requests == 0 then
+        text ""
+
+      else if model.confirmUsageReset then
+        div [ class "card section" ]
+            [ p [ class "person-sub wrap" ] [ text "Start counting from zero? OpenRouter keeps its own record." ]
+            , div [ class "topbar-row" ]
+                [ button [ class "link-btn", onClick (SetConfirmUsageReset False) ] [ text "Keep" ]
+                , button [ class "btn-primary", onClick ResetUsage ] [ text "Reset" ]
+                ]
+            ]
+
+      else
+        button [ class "link-btn", onClick (SetConfirmUsageReset True) ] [ text "Reset count" ]
+    ]
+
+
+findModel : Model -> String -> Maybe ModelInfo
+findModel model id =
+    case model.operatorModels of
+        ModelsLoaded list ->
+            List.filter (\m -> m.id == id) list |> List.head
+
+        _ ->
+            Nothing
+
+
+{-| "Claude Opus 5.5" for anthropic/claude-opus-5.5: OpenRouter's name without the
+provider, or the id's last part while the list isn't loaded.
+-}
+modelShortName : Model -> String -> String
+modelShortName model id =
+    case findModel model id of
+        Just info ->
+            displayName info
+
+        Nothing ->
+            String.split "/" id |> List.reverse |> List.head |> Maybe.withDefault id
+
+
+displayName : ModelInfo -> String
+displayName info =
+    case String.indexes ": " info.name of
+        i :: _ ->
+            String.dropLeft (i + 2) info.name
+
+        [] ->
+            info.name
+
+
+providerOf : String -> String
+providerOf id =
+    String.split "/" id |> List.head |> Maybe.withDefault id
+
+
+{-| "$3 in · $15 out per M tokens"
+-}
+priceLine : ModelInfo -> String
+priceLine info =
+    if info.inputPrice == 0 && info.outputPrice == 0 then
+        "Free"
+
+    else
+        formatPrice info.inputPrice ++ " in · " ++ formatPrice info.outputPrice ++ " out per M tokens"
+
+
+{-| "$3 / $15": in and out per million tokens.
+-}
+pricePair : ModelInfo -> String
+pricePair info =
+    if info.inputPrice == 0 && info.outputPrice == 0 then
+        "Free"
+
+    else
+        formatPrice info.inputPrice ++ " / " ++ formatPrice info.outputPrice
+
+
+{-| "$5", "$2.50", "$0.30", "$0.075".
+-}
+formatPrice : Float -> String
+formatPrice p =
+    let
+        cents =
+            fixed 2 p
+    in
+    if String.endsWith ".00" cents && p >= 1 then
+        "$" ++ String.dropRight 3 cents
+
+    else if abs (toFloat (round (p * 100)) / 100 - p) > 1.0e-9 then
+        -- Finer than a cent.
+        "$" ++ trimZeros (fixed 4 p)
+
+    else
+        "$" ++ cents
+
+
+{-| Dollars: cents, or a fraction of a cent while it's that small.
+-}
+formatUsd : Float -> String
+formatUsd x =
+    if x > 0 && x < 0.01 then
+        "$" ++ fixed 4 x
+
+    else
+        "$" ++ fixed 2 x
+
+
+formatTokens : Int -> String
+formatTokens n =
+    if n < 1000 then
+        String.fromInt n
+
+    else if n < 1000000 then
+        trimZeros (fixed 1 (toFloat n / 1000)) ++ "k"
+
+    else
+        trimZeros (fixed 2 (toFloat n / 1000000)) ++ "M"
+
+
+{-| `x` with `decimals` digits after the point.
+-}
+fixed : Int -> Float -> String
+fixed decimals x =
+    let
+        scale =
+            10 ^ decimals
+
+        scaled =
+            round (abs x * toFloat scale)
+
+        whole =
+            String.fromInt (scaled // scale)
+
+        frac =
+            String.padLeft decimals '0' (String.fromInt (modBy scale scaled))
+    in
+    (if x < 0 && scaled > 0 then
+        "-"
+
+     else
+        ""
+    )
+        ++ (if decimals == 0 then
+                whole
+
+            else
+                whole ++ "." ++ frac
+           )
+
+
+trimZeros : String -> String
+trimZeros s =
+    if String.contains "." s then
+        let
+            trimmed =
+                dropTrailing '0' s
+        in
+        if String.endsWith "." trimmed then
+            String.dropRight 1 trimmed
+
+        else
+            trimmed
+
+    else
+        s
+
+
+dropTrailing : Char -> String -> String
+dropTrailing c s =
+    if String.endsWith (String.fromChar c) s then
+        dropTrailing c (String.dropRight 1 s)
+
+    else
+        s
+
+
+{-| "14 Dec 2026" for "2026-12-14".
+-}
+longDate : String -> String
+longDate iso =
+    shortDate iso ++ " " ++ String.left 4 iso
+
 
 
 {-| How a person was last in touch, as a name: "SMS", "WhatsApp", "call"…
@@ -5428,35 +6145,29 @@ sees, and Android's notification access to turn it on.
 viewChatSettings : Permissions -> Html Msg
 viewChatSettings perms =
     div [ class "section", id "chat-settings" ]
-        [ span [ class "section-label" ] [ text "WhatsApp & Messenger" ]
-        , div [ class "card person-row" ]
-            [ div [ class "person-info" ]
-                [ div [ class "person-name" ] [ text "From notifications" ]
-                , div [ class "person-sub wrap" ]
-                    [ text
-                        (if perms.chats then
-                            "On. New WhatsApp and Messenger messages appear in Messages, and count as being in touch."
+        [ settingsCard "WhatsApp & Messenger"
+            (if perms.chats then
+                "On · new messages show in Messages"
 
-                         else
-                            "Relay can read WhatsApp and Messenger messages from their notifications. It reads only those two apps, and only what their notifications show."
-                        )
-                    ]
-                ]
-            , if perms.chats then
+             else
+                "Off"
+            )
+            "Relay can read WhatsApp and Messenger messages from their notifications: only those two apps, and only what their notifications show. Only messages that arrive from now on, while their notifications are on and not muted. Your own messages, and chats read in the app before the notification shows, are missed. Pictures show as \"Photo\". You can answer from Relay while a chat's notification is showing. For all of WhatsApp, both sides and history, link WhatsApp instead."
+            (if perms.chats then
                 span [ class "pill pill-ok" ] [ text "On" ]
 
-              else
+             else
                 button [ class "btn-primary", onClick OpenChatAccess ] [ text "Turn on" ]
-            ]
-        , p [ class "person-sub wrap" ]
-            [ text "What to expect: only messages that arrive from now on, and only while their notifications are on and not muted. Your own messages and chats read in the app before the notification shows are missed. Pictures show as \"Photo\". You can answer from Relay while a chat's notification is showing. For all of WhatsApp, both sides and history, link it above instead." ]
+            )
         , if perms.chats then
             button [ class "link-btn", onClick OpenChatAccess ] [ text "Notification access settings" ]
 
           else
-            div [ class "card section" ]
-                [ p [ class "person-sub wrap" ]
-                    [ text "If Android greys out Relay and says it's a restricted setting: open Relay's App info, tap ⋮ (top right) → Allow restricted settings, then come back and turn it on." ]
+            div [ class "topbar-row" ]
+                [ div [ class "name-with-info" ]
+                    [ span [ class "person-sub" ] [ text "Greyed out by Android?" ]
+                    , infoTip "If Android greys out Relay and says it's a restricted setting: open Relay's App info, tap ⋮ (top right) → Allow restricted settings, then come back and turn it on."
+                    ]
                 , button [ class "link-btn", onClick OpenAppInfo ] [ text "Open App info" ]
                 ]
         ]
@@ -5470,15 +6181,6 @@ viewWhatsAppSettings model =
     let
         status =
             model.whatsapp
-
-        row titleText sub action =
-            div [ class "card person-row" ]
-                [ div [ class "person-info" ]
-                    [ div [ class "person-name" ] [ text titleText ]
-                    , div [ class "person-sub wrap" ] [ text sub ]
-                    ]
-                , action
-                ]
 
         errorNote =
             case status.error of
@@ -5496,11 +6198,10 @@ viewWhatsAppSettings model =
                 ""
     in
     div [ class "section", id "whatsapp-settings" ]
-        [ span [ class "section-label" ] [ text "WhatsApp" ]
-        , case status.state of
+        [ case status.state of
             "linked" ->
                 div [ class "section signal-card" ]
-                    [ row "WhatsApp"
+                    [ settingsCard "WhatsApp"
                         ("Linked to "
                             ++ Maybe.withDefault "your account" status.phone
                             ++ (if status.connected && status.synced then
@@ -5514,9 +6215,8 @@ viewWhatsAppSettings model =
                                )
                             ++ history
                         )
+                        "Relay logs every WhatsApp message, yours and theirs, while it runs, and catches up when you open it. It only reads: answer in WhatsApp."
                         (span [ class "pill pill-ok" ] [ text "Linked" ])
-                    , p [ class "person-sub wrap" ]
-                        [ text "Relay logs every WhatsApp message, yours and theirs, while it runs, and catches up when you open it. It only reads: answer in WhatsApp." ]
                     , errorNote
                     , if model.confirmWhatsAppUnlink then
                         div [ class "card section" ]
@@ -5536,12 +6236,11 @@ viewWhatsAppSettings model =
                 div [ class "card section signal-card" ]
                     (case status.pairCode of
                         Just code ->
-                            [ p [ class "banner-warn-title" ] [ text "Enter this code in WhatsApp" ]
+                            [ div [ class "name-with-info" ]
+                                [ p [ class "banner-warn-title" ] [ text "Enter this code in WhatsApp" ]
+                                , infoTip "In WhatsApp: ⋮ (or Settings) → Linked devices → Link a device → Link with phone number instead, then type this code. WhatsApp may also show a notification asking you to enter it. Relay stays awake while you do (see the notification). Once linked, WhatsApp sends your history in batches: keep Relay open for a few minutes."
+                                ]
                             , p [ class "whatsapp-code" ] [ text (formatPairCode code) ]
-                            , p [ class "person-sub wrap" ]
-                                [ text "In WhatsApp: ⋮ (or Settings) → Linked devices → Link a device → Link with phone number instead, then type this code. WhatsApp may also show a notification asking you to enter it." ]
-                            , p [ class "person-sub wrap" ]
-                                [ text "Relay stays awake while you do (see the notification). When it's linked, WhatsApp sends your history in batches: keep Relay open for a few minutes." ]
                             , div [ class "topbar-row" ]
                                 [ button [ class "link-btn", onClick WhatsAppCancelLink ] [ text "Cancel" ]
                                 , div [ class "chip-row" ]
@@ -5558,18 +6257,19 @@ viewWhatsAppSettings model =
                     )
 
             "starting" ->
-                row "WhatsApp" "Starting…" (text "")
+                settingsCard "WhatsApp" "Starting…" "" (text "")
 
             _ ->
                 div [ class "section" ]
-                    [ row "WhatsApp"
+                    [ settingsCard "WhatsApp"
+                        "Not linked"
                         "Log every WhatsApp message, yours and theirs, with your history, and count chats as touches. Relay links as a device of your phone, like WhatsApp Web, and only reads. It uses an unofficial client library, which WhatsApp's terms don't allow: WhatsApp could block the account from linked devices."
                         (text "")
                     , Html.form [ class "composer", onSubmit WhatsAppLink ]
                         [ input
                             [ class "composer-input"
                             , type_ "tel"
-                            , placeholder "Your WhatsApp number, e.g. +45 12 34 56 78"
+                            , placeholder "Your number, e.g. +45 12 34 56 78"
                             , value model.whatsappPhone
                             , onInput SetWhatsAppPhone
                             ]
@@ -5601,15 +6301,6 @@ viewMessengerSettings model =
     let
         status =
             model.messenger
-
-        row titleText sub action =
-            div [ class "card person-row" ]
-                [ div [ class "person-info" ]
-                    [ div [ class "person-name" ] [ text titleText ]
-                    , div [ class "person-sub wrap" ] [ text sub ]
-                    ]
-                , action
-                ]
 
         errorNote =
             case status.error of
@@ -5644,20 +6335,19 @@ viewMessengerSettings model =
                     ""
     in
     div [ class "section", id "messenger-settings" ]
-        [ span [ class "section-label" ] [ text "Messenger" ]
-        , case status.state of
+        [ case status.state of
             "logging_in" ->
-                row "Messenger" "Waiting for you to log in to Facebook…" (text "")
+                settingsCard "Messenger" "Waiting for you to log in to Facebook…" "" (text "")
 
             "connecting" ->
                 div [ class "section signal-card" ]
-                    [ row "Messenger" "Connecting to Facebook…" (text "")
+                    [ settingsCard "Messenger" "Connecting to Facebook…" "" (text "")
                     , errorNote
                     , copyLog
                     ]
 
             "starting" ->
-                row "Messenger" "Starting…" (text "")
+                settingsCard "Messenger" "Starting…" "" (text "")
 
             "off" ->
                 viewMessengerLogin model status errorNote
@@ -5670,7 +6360,7 @@ viewMessengerSettings model =
 
             _ ->
                 div [ class "section signal-card" ]
-                    [ row "Messenger"
+                    [ settingsCard "Messenger"
                         ("Logged in"
                             ++ (case status.name of
                                     Just name ->
@@ -5688,11 +6378,8 @@ viewMessengerSettings model =
                             ++ encrypted
                             ++ counts
                         )
+                        "Relay logs every Messenger message, yours and theirs, while it runs. It only reads: answer in Messenger. For encrypted chats Relay joins your account as one more Messenger device (Messenger may say a new device logged in). It gets encrypted messages from then on; earlier ones stay in Messenger. Logging out removes the device."
                         (span [ class "pill pill-ok" ] [ text "On" ])
-                    , p [ class "person-sub wrap" ]
-                        [ text "Relay logs every Messenger message, yours and theirs, while it runs. It only reads: answer in Messenger." ]
-                    , p [ class "person-sub wrap" ]
-                        [ text "For encrypted chats Relay joins your account as one more Messenger device (Messenger may say a new device logged in). It gets encrypted messages from then on; earlier ones stay in Messenger. Logging out removes the device." ]
                     , errorNote
                     , copyLog
                     , if model.confirmMessengerLogout then
@@ -5714,13 +6401,10 @@ viewMessengerSettings model =
 viewMessengerLogin : Model -> MessengerStatus -> Html Msg -> Html Msg
 viewMessengerLogin model status errorNote =
     div [ class "section" ]
-        [ div [ class "card person-row" ]
-            [ div [ class "person-info" ]
-                [ div [ class "person-name" ] [ text "Messenger" ]
-                , div [ class "person-sub wrap" ]
-                    [ text "Log every Messenger message, yours and theirs, and count chats as touches. You log in on Facebook's own page; Relay keeps the session and reads Messenger with it, like Messenger in a browser, and only reads. It's an unofficial client, which Facebook's terms don't allow: Facebook could ask you to confirm the login, or restrict the account." ]
-                ]
-            ]
+        [ settingsCard "Messenger"
+            "Not logged in"
+            "Log every Messenger message, yours and theirs, and count chats as touches. You log in on Facebook's own page; Relay keeps the session and reads Messenger with it, like Messenger in a browser, and only reads. It's an unofficial client, which Facebook's terms don't allow: Facebook could ask you to confirm the login, or restrict the account."
+            (text "")
         , div [ class "topbar-row" ]
             [ button [ class "link-btn", onClick (SetMessengerPaste (not model.messengerPaste)) ] [ text "Paste cookies instead" ]
             , button [ class "btn-primary", onClick MessengerLogin ]
@@ -5779,15 +6463,6 @@ viewSignalSettings model =
         status =
             model.signal
 
-        row titleText sub action =
-            div [ class "card person-row" ]
-                [ div [ class "person-info" ]
-                    [ div [ class "person-name" ] [ text titleText ]
-                    , div [ class "person-sub wrap" ] [ text sub ]
-                    ]
-                , action
-                ]
-
         errorNote =
             case status.error of
                 Just message ->
@@ -5797,11 +6472,10 @@ viewSignalSettings model =
                     text ""
     in
     div [ class "section", id "signal-settings" ]
-        [ span [ class "section-label" ] [ text "Signal" ]
-        , case status.state of
+        [ case status.state of
             "linked" ->
                 div [ class "section signal-card" ]
-                    [ row "Signal"
+                    [ settingsCard "Signal"
                         ("Linked to "
                             ++ Maybe.withDefault "your account" status.phone
                             ++ (if status.connected && status.synced then
@@ -5814,6 +6488,7 @@ viewSignalSettings model =
                                     " · offline, retrying"
                                )
                         )
+                        "Your Signal chats show in Messages and count as touches; tapping one opens it in Signal. Relay only receives messages while it runs, and catches up when you open it."
                         (span [ class "pill pill-ok" ] [ text "Linked" ])
                     , errorNote
                     , if model.confirmUnlink then
@@ -5834,11 +6509,10 @@ viewSignalSettings model =
                 div [ class "card section signal-card" ]
                     (case status.linkQr of
                         Just qr ->
-                            [ p [ class "banner-warn-title" ] [ text "Scan with Signal on your phone" ]
-                            , p [ class "person-sub wrap" ]
-                                [ text "In Signal: Settings → Linked devices → Link a new device. Signal scans with the camera, so show this code on another screen: share it to your computer or a tablet and scan it there. When Signal asks about transferring history, choose not to: Relay can't import it yet, and only sees messages from now on." ]
-                            , p [ class "person-sub wrap" ]
-                                [ text "Relay stays awake while you scan (see the notification). Each code works for about 90 seconds, then a new one appears here: share it and scan right away, and if Signal says the code isn't valid, share the new one." ]
+                            [ div [ class "name-with-info" ]
+                                [ p [ class "banner-warn-title" ] [ text "Scan with Signal on another screen" ]
+                                , infoTip "In Signal: Settings → Linked devices → Link a new device. Signal scans with the camera, so show this code on another screen: share it to your computer or a tablet and scan it there. When Signal asks about transferring history, choose not to: Relay can't import it yet, and only sees messages from now on. Relay stays awake while you scan. Each code works for about 90 seconds, then a new one appears here: share it and scan right away."
+                                ]
                             , img [ class "signal-qr", src qr, alt "Signal link code" ] []
                             , div [ class "topbar-row" ]
                                 [ button [ class "link-btn", onClick SignalCancelLink ] [ text "Cancel" ]
@@ -5856,11 +6530,12 @@ viewSignalSettings model =
                     )
 
             "starting" ->
-                row "Signal" "Starting…" (text "")
+                settingsCard "Signal" "Starting…" "" (text "")
 
             _ ->
                 div [ class "section" ]
-                    [ row "Signal"
+                    [ settingsCard "Signal"
+                        "Not linked"
                         "See your Signal chats in Messages and count them as touches; tapping one opens it in Signal. Relay links as a device of your phone, like Signal Desktop, using an unofficial client library."
                         (button [ class "btn-primary", onClick SignalLink ]
                             [ text
@@ -5878,19 +6553,16 @@ viewSignalSettings model =
 
 
 viewPermRow : String -> String -> Bool -> String -> Html Msg
-viewPermRow titleText desc granted kind =
-    div [ class "card person-row" ]
-        [ div [ class "person-info" ]
-            [ div [ class "person-name" ] [ text titleText ]
-            , div [ class "person-sub" ] [ text desc ]
-            ]
-        , if granted then
+viewPermRow titleText info granted kind =
+    settingsCard titleText
+        ""
+        info
+        (if granted then
             span [ class "pill pill-ok" ] [ text "Connected" ]
 
-          else
+         else
             button [ class "btn-primary", onClick (RequestPermission kind) ] [ text "Connect" ]
-        ]
-
+        )
 
 
 -- HELPERS

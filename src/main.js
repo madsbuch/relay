@@ -555,9 +555,12 @@ app.ports.operatorSend.subscribe(async ({ text, conversationId }) => {
     });
     app.ports.onOperatorReply.send(reply);
     refreshOperatorConversations();
+    refreshOperatorSettings();
     if (reply.actions.length > 0) callSnapshot("load_snapshot");
   } catch (err) {
     app.ports.onOperatorError.send(typeof err === "string" ? err : String(err));
+    // A failed turn may still have been paid for.
+    refreshOperatorSettings();
   }
 });
 
@@ -582,6 +585,22 @@ app.ports.operatorUndo.subscribe(async (id) => {
 app.ports.saveOperatorSettings.subscribe(async (settings) => {
   try {
     app.ports.onOperatorSettings.send(await invoke("set_operator_settings", settings));
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
+});
+
+app.ports.loadOperatorModels.subscribe(async () => {
+  try {
+    app.ports.onOperatorModels.send({ ok: await invoke("operator_models") });
+  } catch (err) {
+    app.ports.onOperatorModels.send({ error: typeof err === "string" ? err : String(err) });
+  }
+});
+
+app.ports.resetOperatorUsage.subscribe(async () => {
+  try {
+    app.ports.onOperatorSettings.send(await invoke("reset_operator_usage"));
   } catch (err) {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
@@ -775,3 +794,75 @@ if (window.matchMedia) {
       }
     });
 }
+
+// Info tips (`details.info-tip` in Main.elm): tapping the "i" shows its text in one
+// bubble, placed on screen beside the icon; tapping anywhere else, scrolling or going
+// back hides it. The bubble lives on <body>, so no scrolling card or sheet clips it.
+const infoPop = document.createElement("div");
+infoPop.className = "info-pop";
+infoPop.setAttribute("role", "tooltip");
+infoPop.hidden = true;
+document.body.appendChild(infoPop);
+
+function closeInfoTips() {
+  infoPop.hidden = true;
+  document.querySelectorAll("details.info-tip[open]").forEach((tip) => {
+    tip.open = false;
+  });
+}
+
+function placeInfoPop(tip) {
+  const icon = tip.querySelector("summary").getBoundingClientRect();
+  const margin = 12;
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  infoPop.style.maxWidth = `${Math.min(320, vw - margin * 2)}px`;
+  infoPop.style.left = "0px";
+  infoPop.style.top = "0px";
+  const pop = infoPop.getBoundingClientRect();
+  const left = Math.min(Math.max(icon.left + icon.width / 2 - pop.width / 2, margin), vw - pop.width - margin);
+  const below = icon.bottom + 8;
+  const top = below + pop.height <= vh - margin ? below : Math.max(margin, icon.top - 8 - pop.height);
+  infoPop.style.left = `${left}px`;
+  infoPop.style.top = `${top}px`;
+  infoPop.style.setProperty("--arrow-x", `${icon.left + icon.width / 2 - left}px`);
+  infoPop.dataset.side = top >= below ? "below" : "above";
+}
+
+// `toggle` doesn't bubble, so it's caught on the way down.
+document.addEventListener(
+  "toggle",
+  (e) => {
+    const tip = e.target;
+    if (!(tip instanceof HTMLDetailsElement) || !tip.classList.contains("info-tip")) return;
+    if (!tip.open) {
+      if (!document.querySelector("details.info-tip[open]")) infoPop.hidden = true;
+      return;
+    }
+    document.querySelectorAll("details.info-tip[open]").forEach((other) => {
+      if (other !== tip) other.open = false;
+    });
+    infoPop.textContent = tip.querySelector(".info-bubble")?.textContent ?? "";
+    infoPop.hidden = false;
+    placeInfoPop(tip);
+  },
+  true,
+);
+
+// A tap on the "i" itself toggles it (the browser does that); any other tap closes.
+// The tap still goes through, so one tap both closes the tip and does what it hits.
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (infoPop.hidden) return;
+    if (e.target instanceof Element && e.target.closest("details.info-tip > summary")) return;
+    closeInfoTips();
+  },
+  true,
+);
+document.addEventListener("scroll", () => infoPop.hidden || closeInfoTips(), true);
+window.addEventListener("resize", () => infoPop.hidden || closeInfoTips());
+window.addEventListener("popstate", closeInfoTips);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeInfoTips();
+});

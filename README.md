@@ -60,8 +60,7 @@ Monitor's "Waiting on You" lists conversations where the other person wrote last
 message doesn't go unanswered. No AI: a conversation waits on you when its latest message
 is theirs, it's one-to-one with someone in People (not a group, not Other), it arrived in the
 last 14 days, and 4 hours have passed (`src-tauri/src/replies.rs`). Writing back clears it;
-so does **Conversation over** (on Monitor, or above the composer in the thread), until they
-write again. Waiting conversations also join the to-do notification.
+so does **Conversation over** on Monitor, until they write again. Waiting conversations also join the to-do notification.
 
 Relay can't see replies written inside WhatsApp or Messenger, only their notifications. So
 a chat counts as handled once it was opened in its app: its notification tapped, or taken
@@ -87,8 +86,11 @@ Conversations are saved in Relay's database. **New** starts a fresh one, and
 to carry on where it left off. Undo works in old conversations too.
 
 It asks a model through [OpenRouter](https://openrouter.ai) with your own API key: add it
-under Settings → Operator, where the model can be changed too (default
-`anthropic/claude-opus-5.5`). The key is kept in Relay's database on the phone. What you
+under Settings → Operator → Model & key. The model is picked from OpenRouter's list of
+models that can use tools, with each one's price per million tokens in and out (default
+`anthropic/claude-opus-5.5`; any id can be typed in too). Relay asks OpenRouter to report
+what each request cost and adds it up in `operator_usage`: Settings → Operator → Usage
+shows the total, the last 30 days, tokens and cost per model. The key is kept in Relay's database on the phone. What you
 write to the operator and what its tools return is sent to OpenRouter: names, companies,
 tags, cadences, dates, counts and the notes of logged touchpoints. Message texts are not;
 the history tool counts messages and drops their bodies before anything leaves the phone.

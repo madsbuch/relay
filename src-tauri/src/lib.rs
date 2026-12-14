@@ -971,13 +971,30 @@ struct OperatorSettings {
     /// An OpenRouter API key is stored (it is never sent back to the UI).
     configured: bool,
     model: String,
+    /// What the operator has cost so far.
+    usage: agent::Usage,
 }
 
 fn operator_settings_now(conn: &mut SqliteConnection) -> Result<OperatorSettings, String> {
     Ok(OperatorSettings {
         configured: db::get_setting(conn, agent::KEY_SETTING)?.is_some(),
         model: db::get_setting(conn, agent::MODEL_SETTING)?.unwrap_or_else(|| agent::DEFAULT_MODEL.into()),
+        usage: agent::usage(conn, db::now_ms())?,
     })
+}
+
+/// The models the operator can use (they must call tools), with their prices.
+#[tauri::command]
+async fn operator_models() -> Result<Vec<agent::ModelInfo>, String> {
+    agent::fetch_models().await
+}
+
+/// Starts the operator's cost count again from zero.
+#[tauri::command]
+async fn reset_operator_usage(state: State<'_, AppState>) -> Result<OperatorSettings, String> {
+    let mut conn = lock_db(&state)?;
+    agent::reset_usage(&mut conn)?;
+    operator_settings_now(&mut conn)
 }
 
 #[tauri::command]
@@ -1127,6 +1144,8 @@ pub fn run() {
             open_email,
             operator_settings,
             set_operator_settings,
+            operator_models,
+            reset_operator_usage,
             operator_send,
             operator_undo,
             operator_conversations,
