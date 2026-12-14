@@ -5076,6 +5076,7 @@ dependencies = [
  "presage",
  "presage-store-sqlite",
  "qrcode",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
@@ -5084,6 +5085,7 @@ dependencies = [
  "tauri-plugin-relay-phone",
  "tokio",
  "url",
+ "webpki-root-certs",
  "whatsapp-rust",
  "whatsapp-rust-sqlite-storage",
 ]

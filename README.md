@@ -44,13 +44,41 @@ keeps its own read marks (`sms_read_marks`).
 ## Reminders and the to-do notification
 
 A reminder belongs to a person and has a due date; add one on the person's page. Monitor
-lists the open ones, soonest first.
+lists the open ones, soonest first. Tapping a reminder opens its own page, to reword it,
+move it to another day, tick it off or delete it. The operator can also set one for a time
+of day (stored as `YYYY-MM-DDTHH:MM`), which then joins the notification at that time.
 
 Due check-ins and reminders due today or earlier sit in one silent, ongoing notification
 ("To do") until they're done. Relay hands Android every open item with the time it falls
 due (`syncAgenda` in `src/main.js`); `Agenda.kt` shows the due ones and wakes itself when the
 next one falls due, at midnight and after a restart, without Relay running. Android 14+
 lets ongoing notifications be swiped away; Relay puts it back.
+
+## The operator
+
+A line at the top of Monitor where you write what happened or what you want to know:
+
+- "chatted with Mona yesterday on WhatsApp" logs a touchpoint on Mona, which counts as
+  being in touch.
+- "who haven't I spoken to in three months?", "how often do I text Søren?" are answered
+  from Relay's data: last contacts, cadences, and counts of calls, texts, Signal messages
+  and logged touchpoints.
+- "remind me Friday at 15 to ask Kim about the AI network" sets a reminder; "put Thomas on
+  monthly" sets a check-in cadence.
+
+What the operator changed is listed under its answer, each with an **Undo**.
+
+Conversations are saved in Relay's database. **New** starts a fresh one, and
+**Conversations** lists them all, the one last written in first; open one to read it or
+to carry on where it left off. Undo works in old conversations too.
+
+It asks a model through [OpenRouter](https://openrouter.ai) with your own API key: add it
+under Settings → Operator, where the model can be changed too (default
+`anthropic/claude-opus-5.5`). The key is kept in Relay's database on the phone. What you
+write to the operator and what its tools return is sent to OpenRouter: names, companies,
+tags, cadences, dates, counts and the notes of logged touchpoints. Message texts are not;
+the history tool counts messages and drops their bodies before anything leaves the phone.
+The tools and the conversation loop are in `src-tauri/src/agent.rs`.
 
 ## Signal
 

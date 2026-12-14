@@ -1,3 +1,4 @@
+mod agent;
 mod categories;
 mod db;
 mod models;
@@ -18,7 +19,7 @@ use crate::whatsapp::{WhatsApp, WhatsAppStatus};
 
 use crate::models::{
     AppSnapshotDto, ConversationDto, CreateReminderInput, LaunchRequestDto, LogTouchpointInput,
-    SmsMessageDto, SmsThreadDto, TimelineEventDto,
+    SmsMessageDto, SmsThreadDto, TimelineEventDto, UpdateReminderInput,
 };
 
 /// How many SMS messages the in-app thread reader loads per page.
@@ -652,22 +653,6 @@ async fn remove_cadence_preset(
 }
 
 #[tauri::command]
-async fn save_note(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    lookup_key: String,
-    note: String,
-) -> Result<AppSnapshotDto, String> {
-    {
-        let mut conn = lock_db(&state)?;
-        db::save_note(&mut conn, &lookup_key, &note)?;
-    }
-    let perms = app.relay_phone().permissions().await.unwrap_or_default();
-    let mut conn = lock_db(&state)?;
-    db::load_snapshot(&mut conn, perms)
-}
-
-#[tauri::command]
 async fn add_tag(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -730,6 +715,36 @@ async fn create_reminder(
 }
 
 #[tauri::command]
+async fn update_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateReminderInput,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::update_reminder(&mut conn, &input)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn delete_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i32,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::delete_reminder(&mut conn, id)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
 async fn toggle_reminder(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -784,6 +799,133 @@ async fn open_email(app: AppHandle, email: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The operator's model and phone, for real: OpenRouter, and this phone's call log and texts.
+struct OperatorBackend {
+    app: AppHandle,
+    openrouter: agent::OpenRouter,
+}
+
+impl agent::Backend for OperatorBackend {
+    async fn chat(&self, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.openrouter.complete(body).await
+    }
+
+    /// Calls and texts with these numbers: when and which way, never what was written.
+    async fn phone_events(&self, phones: Vec<String>) -> agent::PhoneEvents {
+        const CALLS_KEPT: usize = 200;
+        const TEXTS_READ: u32 = 500;
+        let mut out = agent::PhoneEvents::default();
+        if phones.is_empty() {
+            return out;
+        }
+        let phone = self.app.relay_phone();
+        if let Ok(calls) = phone.person_history(phones.clone()).await {
+            if calls.len() >= CALLS_KEPT {
+                out.truncated.push("calls");
+            }
+            out.events.extend(calls.into_iter().map(|e| agent::Event {
+                channel: e.channel,
+                direction: e.direction,
+                at: e.at,
+                duration_seconds: e.duration_seconds,
+            }));
+        }
+        if let Ok(thread) = phone.sms_thread(phones, None, None, TEXTS_READ).await {
+            if thread.has_more {
+                out.truncated.push("sms");
+            }
+            out.events.extend(thread.messages.into_iter().map(|m| agent::Event {
+                channel: "sms".into(),
+                direction: m.direction,
+                at: m.at,
+                duration_seconds: 0,
+            }));
+        }
+        out
+    }
+}
+
+#[derive(serde::Serialize)]
+struct OperatorSettings {
+    /// An OpenRouter API key is stored (it is never sent back to the UI).
+    configured: bool,
+    model: String,
+}
+
+fn operator_settings_now(conn: &mut SqliteConnection) -> Result<OperatorSettings, String> {
+    Ok(OperatorSettings {
+        configured: db::get_setting(conn, agent::KEY_SETTING)?.is_some(),
+        model: db::get_setting(conn, agent::MODEL_SETTING)?.unwrap_or_else(|| agent::DEFAULT_MODEL.into()),
+    })
+}
+
+#[tauri::command]
+async fn operator_settings(state: State<'_, AppState>) -> Result<OperatorSettings, String> {
+    operator_settings_now(&mut *lock_db(&state)?)
+}
+
+/// Stores the operator's API key and model; a field left out stays as it is, an empty
+/// key removes the key and an empty model goes back to the default.
+#[tauri::command]
+async fn set_operator_settings(
+    state: State<'_, AppState>,
+    key: Option<String>,
+    model: Option<String>,
+) -> Result<OperatorSettings, String> {
+    let mut conn = lock_db(&state)?;
+    if let Some(key) = key {
+        db::set_setting(&mut conn, agent::KEY_SETTING, key.trim())?;
+    }
+    if let Some(model) = model {
+        db::set_setting(&mut conn, agent::MODEL_SETTING, model.trim())?;
+    }
+    operator_settings_now(&mut conn)
+}
+
+/// One line to the operator, in the conversation named or a new one. `now_ms` and
+/// `offset_minutes` are the phone's clock and its offset from UTC, so "yesterday" and
+/// "at 15" mean what they do where the user is.
+#[tauri::command]
+async fn operator_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    operator: State<'_, agent::Operator>,
+    conversation_id: Option<i32>,
+    text: String,
+    now_ms: i64,
+    offset_minutes: i64,
+) -> Result<agent::Reply, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write something to the operator first.".into());
+    }
+    let (key, model) = {
+        let mut conn = lock_db(&state)?;
+        let settings = operator_settings_now(&mut conn)?;
+        (db::get_setting(&mut conn, agent::KEY_SETTING)?, settings.model)
+    };
+    let key = key.ok_or("The operator needs an OpenRouter API key. Add one in Settings.")?;
+    let backend = OperatorBackend { app, openrouter: agent::OpenRouter::new(key)? };
+    let clock = agent::Clock { now_ms, offset_minutes };
+    agent::converse(&backend, &operator, &state.conn, &model, clock, conversation_id, text).await
+}
+
+#[tauri::command]
+async fn operator_undo(state: State<'_, AppState>, id: i32) -> Result<(), String> {
+    agent::undo(&mut *lock_db(&state)?, id)
+}
+
+/// The saved conversations with the operator, the one last written in first.
+#[tauri::command]
+async fn operator_conversations(state: State<'_, AppState>) -> Result<Vec<agent::ConversationSummary>, String> {
+    agent::conversations(&mut *lock_db(&state)?)
+}
+
+#[tauri::command]
+async fn operator_conversation(state: State<'_, AppState>, id: i32) -> Result<agent::ConversationDto, String> {
+    agent::conversation(&mut *lock_db(&state)?, id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -798,6 +940,7 @@ pub fn run() {
             app.manage(AppState {
                 conn: Mutex::new(conn),
             });
+            app.manage(agent::Operator::default());
             app.manage(Signal::start(app.handle().clone(), data_dir.clone()));
             app.manage(WhatsApp::start(app.handle().clone(), data_dir));
             Ok(())
@@ -842,17 +985,24 @@ pub fn run() {
             set_checkin,
             add_cadence_preset,
             remove_cadence_preset,
-            save_note,
             add_tag,
             remove_tag,
             log_touchpoint,
             create_reminder,
+            update_reminder,
+            delete_reminder,
             toggle_reminder,
             open_contact,
             set_system_bars,
             open_sms,
             open_dialer,
             open_email,
+            operator_settings,
+            set_operator_settings,
+            operator_send,
+            operator_undo,
+            operator_conversations,
+            operator_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Relay");

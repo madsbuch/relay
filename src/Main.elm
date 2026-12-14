@@ -70,7 +70,6 @@ type alias Person =
     , phones : List String
     , emails : List String
     , deviceNote : String
-    , personalNote : String
     , checkinDays : Maybe Int
     , lastTouchAt : Maybe Int
     , lastTouchChannel : String
@@ -85,8 +84,36 @@ type alias Reminder =
     , lookupKey : Maybe String
     , personName : String
     , title : String
+
+    -- The day it falls due (`YYYY-MM-DD`), and the time on it (`HH:MM`, "" for the whole day).
     , dueAt : String
+    , dueTime : String
     , completed : Bool
+    }
+
+
+{-| A line to or from the operator, with what the operator changed in Relay on the way.
+-}
+type alias OperatorEntry =
+    { who : String
+    , text : String
+    , actions : List OperatorAction
+    }
+
+
+type alias OperatorAction =
+    { id : Int
+    , label : String
+    , undone : Bool
+    }
+
+
+{-| A saved conversation with the operator, in the list of them.
+-}
+type alias OperatorConversation =
+    { id : Int
+    , title : String
+    , atLocal : Int
     }
 
 
@@ -171,6 +198,17 @@ simsDecoder =
 type Screen
     = PersonScreen String
     | ThreadScreen ThreadTarget
+    | ReminderScreen Int
+
+
+{-| The reminder page's edits, until saved.
+-}
+type alias ReminderDraft =
+    { id : Int
+    , title : String
+    , due : String
+    , confirmDelete : Bool
+    }
 
 
 {-| The in-app SMS conversation. Messages are kept oldest first.
@@ -278,6 +316,7 @@ type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
     , smsThread : Maybe SmsThread
+    , reminderDraft : Maybe ReminderDraft
     , backStack : List Screen
     , conversations : List Conversation
     , conversationsLoaded : Bool
@@ -303,8 +342,6 @@ type alias Model =
     , snapshot : Snapshot
     , timeline : List TimelineEvent
     , timelineLoading : Bool
-    , noteDraft : String
-    , noteDirty : Bool
     , newTag : String
     , showLogForm : Bool
     , logBody : String
@@ -315,6 +352,20 @@ type alias Model =
     , reminderDue : String
     , presetDraft : String
     , sims : Sims
+
+    -- The operator: what is being written, the exchange so far (oldest first), and its setup.
+    , operatorDraft : String
+    , operatorBusy : Bool
+    , operatorLog : List OperatorEntry
+
+    -- The saved conversation on screen (none yet for a new one), and all of them.
+    , operatorConversation : Maybe Int
+    , operatorConversations : List OperatorConversation
+    , operatorShowHistory : Bool
+    , operatorConfigured : Bool
+    , operatorModel : String
+    , operatorKeyDraft : String
+    , operatorModelDraft : String
     }
 
 
@@ -344,6 +395,7 @@ init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
       , smsThread = Nothing
+      , reminderDraft = Nothing
       , backStack = []
       , conversations = []
       , conversationsLoaded = False
@@ -369,8 +421,6 @@ init flags =
       , snapshot = emptySnapshot
       , timeline = []
       , timelineLoading = False
-      , noteDraft = ""
-      , noteDirty = False
       , newTag = ""
       , showLogForm = False
       , logBody = ""
@@ -380,6 +430,16 @@ init flags =
       , reminderDue = ""
       , presetDraft = ""
       , sims = { canList = True, list = [], selected = Nothing }
+      , operatorDraft = ""
+      , operatorBusy = False
+      , operatorLog = []
+      , operatorConversation = Nothing
+      , operatorConversations = []
+      , operatorShowHistory = False
+      , operatorConfigured = False
+      , operatorModel = ""
+      , operatorKeyDraft = ""
+      , operatorModelDraft = ""
       }
     , Ports.syncAndLoad ()
     )
@@ -419,7 +479,6 @@ personDecoder =
         |> andMap (Decode.field "phones" (Decode.list Decode.string))
         |> andMap (Decode.field "emails" (Decode.list Decode.string))
         |> andMap (Decode.field "device_note" Decode.string)
-        |> andMap (Decode.field "personal_note" Decode.string)
         |> andMap (Decode.field "checkin_days" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_at" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_channel" Decode.string)
@@ -430,13 +489,52 @@ personDecoder =
 
 reminderDecoder : Decoder Reminder
 reminderDecoder =
-    Decode.map6 Reminder
+    Decode.map7 Reminder
         (Decode.field "id" Decode.int)
         (Decode.field "lookup_key" (Decode.nullable Decode.string))
         (Decode.field "person_name" Decode.string)
         (Decode.field "title" Decode.string)
-        (Decode.field "due_at" Decode.string)
+        (Decode.field "due_at" Decode.string |> Decode.map (String.left 10))
+        (Decode.field "due_at" Decode.string |> Decode.map (String.slice 11 16))
         (Decode.field "completed" Decode.bool)
+
+
+operatorActionsDecoder : Decoder (List OperatorAction)
+operatorActionsDecoder =
+    Decode.field "actions"
+        (Decode.list
+            (Decode.map3 OperatorAction
+                (Decode.field "id" Decode.int)
+                (Decode.field "label" Decode.string)
+                (Decode.field "undone" Decode.bool)
+            )
+        )
+
+
+{-| The operator's answer, and the conversation it belongs to.
+-}
+operatorReplyDecoder : Decoder ( Int, OperatorEntry )
+operatorReplyDecoder =
+    Decode.map2 Tuple.pair
+        (Decode.field "conversation_id" Decode.int)
+        (Decode.map2 (OperatorEntry "operator") (Decode.field "text" Decode.string) operatorActionsDecoder)
+
+
+{-| A saved conversation, opened: its id and its lines.
+-}
+operatorConversationDecoder : Decoder ( Int, List OperatorEntry )
+operatorConversationDecoder =
+    Decode.map2 Tuple.pair
+        (Decode.field "id" Decode.int)
+        (Decode.field "entries"
+            (Decode.list
+                (Decode.map3 OperatorEntry
+                    (Decode.field "who" Decode.string)
+                    (Decode.field "text" Decode.string)
+                    operatorActionsDecoder
+                )
+            )
+        )
 
 
 snapshotDecoder : Decoder Snapshot
@@ -577,8 +675,6 @@ type Msg
     | SetMessageBox String
     | MoveConversation String String
     | PickSim Int
-    | SetNoteDraft String
-    | SaveNote String
     | SetNewTag String
     | SubmitTag String
     | RemoveTag String String
@@ -592,6 +688,28 @@ type Msg
     | SetReminderDue String
     | SubmitReminder String
     | ToggleReminder Int
+    | SetOperatorDraft String
+    | SubmitOperator
+    | ReceivedOperatorReply Encode.Value
+    | ReceivedOperatorError String
+    | UndoOperatorAction Int
+    | ReceivedOperatorUndone Int
+    | NewOperatorConversation
+    | ToggleOperatorHistory
+    | OpenOperatorConversation Int
+    | ReceivedOperatorConversations Encode.Value
+    | ReceivedOperatorConversation Encode.Value
+    | ReceivedOperatorSettings Encode.Value
+    | SetOperatorKeyDraft String
+    | SetOperatorModelDraft String
+    | SaveOperatorSettings
+    | RemoveOperatorKey
+    | OpenReminder Int
+    | SetDraftReminderTitle String
+    | SetDraftReminderDue String
+    | SaveReminder
+    | SetConfirmDeleteReminder Bool
+    | DeleteReminder
     | OpenNativeContact String
     | OpenNativeSms String
     | OpenNativeDialer String
@@ -643,7 +761,7 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
+            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, reminderDraft = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -658,17 +776,21 @@ update msg model =
             ( { model | search = q }, Cmd.none )
 
         OpenPerson key ->
-            case ( model.smsThread, model.backStack ) of
-                ( Just _, (PersonScreen below) :: _ ) ->
-                    if below == key then
-                        -- The person this thread was opened from: just go back to them.
+            let
+                push =
+                    showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing, reminderDraft = Nothing }
+            in
+            case model.backStack of
+                (PersonScreen below) :: _ ->
+                    if below == key && (model.smsThread /= Nothing || model.reminderDraft /= Nothing) then
+                        -- The person this thread or reminder was opened from: just go back to them.
                         goBack model
 
                     else
-                        showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
+                        push
 
                 _ ->
-                    showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
+                    push
 
         ClosePerson ->
             goBack model
@@ -695,20 +817,6 @@ update msg model =
             case Decode.decodeValue snapshotDecoder value of
                 Ok snap ->
                     let
-                        updatedNote =
-                            if model.noteDirty then
-                                model.noteDraft
-
-                            else
-                                case model.selectedPersonKey of
-                                    Just key ->
-                                        findPerson key snap.people
-                                            |> Maybe.map .personalNote
-                                            |> Maybe.withDefault model.noteDraft
-
-                                    Nothing ->
-                                        model.noteDraft
-
                         reloadTimelineCmd =
                             case model.selectedPersonKey of
                                 Just key ->
@@ -735,7 +843,6 @@ update msg model =
                                 , nowLocal = decodeNowLocal value model.nowLocal
                                 , loading = False
                                 , error = Nothing
-                                , noteDraft = updatedNote
                             }
                     in
                     case model.pendingLaunch of
@@ -850,19 +957,6 @@ update msg model =
         RemovePreset days ->
             ( model, Ports.removeCadencePreset days )
 
-        SetNoteDraft txt ->
-            ( { model | noteDraft = txt, noteDirty = True }, Cmd.none )
-
-        SaveNote key ->
-            let
-                payload =
-                    Encode.object
-                        [ ( "lookupKey", Encode.string key )
-                        , ( "note", Encode.string model.noteDraft )
-                        ]
-            in
-            ( { model | noteDirty = False }, Ports.saveNote payload )
-
         SetNewTag txt ->
             ( { model | newTag = txt }, Cmd.none )
 
@@ -961,6 +1055,225 @@ update msg model =
 
         ToggleReminder id ->
             ( model, Ports.toggleReminder id )
+
+        SetOperatorDraft draft ->
+            ( { model | operatorDraft = draft }, Cmd.none )
+
+        SubmitOperator ->
+            let
+                line =
+                    String.trim model.operatorDraft
+            in
+            if String.isEmpty line || model.operatorBusy then
+                ( model, Cmd.none )
+
+            else
+                ( { model
+                    | operatorDraft = ""
+                    , operatorBusy = True
+                    , operatorLog = model.operatorLog ++ [ OperatorEntry "you" line [] ]
+                  }
+                , Ports.operatorSend
+                    (Encode.object
+                        [ ( "text", Encode.string line )
+                        , ( "conversationId"
+                          , model.operatorConversation |> Maybe.map Encode.int |> Maybe.withDefault Encode.null
+                          )
+                        ]
+                    )
+                )
+
+        ReceivedOperatorReply value ->
+            case Decode.decodeValue operatorReplyDecoder value of
+                Ok ( conversationId, entry ) ->
+                    ( { model
+                        | operatorBusy = False
+                        , operatorConversation = Just conversationId
+                        , operatorLog = model.operatorLog ++ [ entry ]
+                      }
+                    , Cmd.none
+                    )
+
+                Err err ->
+                    ( { model
+                        | operatorBusy = False
+                        , operatorLog = model.operatorLog ++ [ OperatorEntry "error" (Decode.errorToString err) [] ]
+                      }
+                    , Cmd.none
+                    )
+
+        ReceivedOperatorError err ->
+            ( { model | operatorBusy = False, operatorLog = model.operatorLog ++ [ OperatorEntry "error" err [] ] }
+            , Cmd.none
+            )
+
+        UndoOperatorAction id ->
+            ( model, Ports.operatorUndo id )
+
+        ReceivedOperatorUndone id ->
+            let
+                mark action =
+                    if action.id == id then
+                        { action | undone = True }
+
+                    else
+                        action
+            in
+            ( { model | operatorLog = List.map (\entry -> { entry | actions = List.map mark entry.actions }) model.operatorLog }
+            , Cmd.none
+            )
+
+        NewOperatorConversation ->
+            if model.operatorBusy then
+                ( model, Cmd.none )
+
+            else
+                ( { model | operatorLog = [], operatorConversation = Nothing, operatorShowHistory = False }, Cmd.none )
+
+        ToggleOperatorHistory ->
+            ( { model | operatorShowHistory = not model.operatorShowHistory }, Cmd.none )
+
+        OpenOperatorConversation id ->
+            if model.operatorBusy then
+                ( model, Cmd.none )
+
+            else
+                ( { model | operatorShowHistory = False }, Ports.operatorOpen id )
+
+        ReceivedOperatorConversations value ->
+            case
+                Decode.decodeValue
+                    (Decode.list
+                        (Decode.map3 OperatorConversation
+                            (Decode.field "id" Decode.int)
+                            (Decode.field "title" Decode.string)
+                            (Decode.field "at_local" Decode.int)
+                        )
+                    )
+                    value
+            of
+                Ok list ->
+                    ( { model | operatorConversations = list }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        ReceivedOperatorConversation value ->
+            case Decode.decodeValue operatorConversationDecoder value of
+                Ok ( id, entries ) ->
+                    if model.operatorBusy then
+                        ( model, Cmd.none )
+
+                    else
+                        ( { model | operatorConversation = Just id, operatorLog = entries }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        ReceivedOperatorSettings value ->
+            case
+                Decode.decodeValue
+                    (Decode.map2 Tuple.pair (Decode.field "configured" Decode.bool) (Decode.field "model" Decode.string))
+                    value
+            of
+                Ok ( configured, modelName ) ->
+                    ( { model
+                        | operatorConfigured = configured
+                        , operatorModel = modelName
+                        , operatorKeyDraft = ""
+                        , operatorModelDraft = modelName
+                      }
+                    , Cmd.none
+                    )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        SetOperatorKeyDraft draft ->
+            ( { model | operatorKeyDraft = draft }, Cmd.none )
+
+        SetOperatorModelDraft draft ->
+            ( { model | operatorModelDraft = draft }, Cmd.none )
+
+        SaveOperatorSettings ->
+            let
+                key =
+                    String.trim model.operatorKeyDraft
+            in
+            ( model
+            , Ports.saveOperatorSettings
+                (Encode.object
+                    -- An empty key field leaves the stored key as it is.
+                    ((if String.isEmpty key then
+                        []
+
+                      else
+                        [ ( "key", Encode.string key ) ]
+                     )
+                        ++ [ ( "model", Encode.string (String.trim model.operatorModelDraft) ) ]
+                    )
+                )
+            )
+
+        RemoveOperatorKey ->
+            ( model, Ports.saveOperatorSettings (Encode.object [ ( "key", Encode.string "" ) ]) )
+
+        OpenReminder id ->
+            case findReminder id model.snapshot.reminders of
+                Just r ->
+                    ( { model
+                        | backStack = stackWithCurrent model
+                        , smsThread = Nothing
+                        , reminderDraft = Just (draftFor r)
+                      }
+                    , Cmd.none
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SetDraftReminderTitle t ->
+            ( { model | reminderDraft = Maybe.map (\d -> { d | title = t }) model.reminderDraft }, Cmd.none )
+
+        SetDraftReminderDue d ->
+            ( { model | reminderDraft = Maybe.map (\draft -> { draft | due = d }) model.reminderDraft }, Cmd.none )
+
+        SaveReminder ->
+            case model.reminderDraft of
+                Just draft ->
+                    if canSaveReminder draft then
+                        goBack model
+                            |> Tuple.mapSecond
+                                (\cmd ->
+                                    Cmd.batch
+                                        [ cmd
+                                        , Ports.updateReminder
+                                            (Encode.object
+                                                [ ( "id", Encode.int draft.id )
+                                                , ( "title", Encode.string (String.trim draft.title) )
+                                                , ( "due_at", Encode.string (String.trim draft.due) )
+                                                ]
+                                            )
+                                        ]
+                                )
+
+                    else
+                        ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SetConfirmDeleteReminder on ->
+            ( { model | reminderDraft = Maybe.map (\d -> { d | confirmDelete = on }) model.reminderDraft }, Cmd.none )
+
+        DeleteReminder ->
+            case model.reminderDraft of
+                Just draft ->
+                    goBack model
+                        |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.deleteReminder draft.id ])
+
+                Nothing ->
+                    ( model, Cmd.none )
 
         OpenNativeContact key ->
             ( model, Ports.openContact key )
@@ -1408,11 +1721,14 @@ navDepth model =
 
 currentScreen : Model -> Maybe Screen
 currentScreen model =
-    case model.smsThread of
-        Just thread ->
+    case ( model.smsThread, model.reminderDraft ) of
+        ( Just thread, _ ) ->
             Just (ThreadScreen thread.target)
 
-        Nothing ->
+        ( Nothing, Just draft ) ->
+            Just (ReminderScreen draft.id)
+
+        ( Nothing, Nothing ) ->
             Maybe.map PersonScreen model.selectedPersonKey
 
 
@@ -1457,19 +1773,29 @@ goBack model =
         case model.backStack of
             (PersonScreen key) :: rest ->
                 if model.selectedPersonKey == Just key then
-                    -- The person page is still loaded underneath the thread.
-                    ( { model | smsThread = Nothing, backStack = rest }, Cmd.none )
+                    -- The person page is still loaded underneath the thread or reminder.
+                    ( { model | smsThread = Nothing, reminderDraft = Nothing, backStack = rest }, Cmd.none )
 
                 else
-                    showPerson key { model | smsThread = Nothing, backStack = rest }
+                    showPerson key { model | smsThread = Nothing, reminderDraft = Nothing, backStack = rest }
 
             (ThreadScreen target) :: rest ->
                 showThread target "" { model | backStack = rest }
+
+            (ReminderScreen id) :: rest ->
+                case findReminder id model.snapshot.reminders of
+                    Just r ->
+                        ( { model | smsThread = Nothing, reminderDraft = Just (draftFor r), backStack = rest }, Cmd.none )
+
+                    Nothing ->
+                        -- Deleted since: skip past it.
+                        goBack { model | backStack = rest }
 
             [] ->
                 ( { model
                     | selectedPersonKey = Nothing
                     , smsThread = Nothing
+                    , reminderDraft = Nothing
                     , timeline = []
                     , timelineLoading = False
                   }
@@ -1492,18 +1818,10 @@ goBack model =
 
 showPerson : String -> Model -> ( Model, Cmd Msg )
 showPerson key model =
-    let
-        note =
-            findPerson key model.snapshot.people
-                |> Maybe.map .personalNote
-                |> Maybe.withDefault ""
-    in
     ( { model
         | selectedPersonKey = Just key
         , timeline = []
         , timelineLoading = True
-        , noteDraft = note
-        , noteDirty = False
         , showLogForm = False
         , logBody = ""
         , logDate = ""
@@ -1550,6 +1868,12 @@ subscriptions _ =
         , Ports.onNavBack NavigateBack
         , Ports.onSignalStatus ReceivedSignalStatus
         , Ports.onWhatsAppStatus ReceivedWhatsAppStatus
+        , Ports.onOperatorReply ReceivedOperatorReply
+        , Ports.onOperatorError ReceivedOperatorError
+        , Ports.onOperatorUndone ReceivedOperatorUndone
+        , Ports.onOperatorSettings ReceivedOperatorSettings
+        , Ports.onOperatorConversations ReceivedOperatorConversations
+        , Ports.onOperatorConversation ReceivedOperatorConversation
         ]
 
 
@@ -1565,12 +1889,17 @@ view model =
                 viewSmsThread model thread
 
             Nothing ->
-                case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
-                    Just person ->
-                        viewPersonPage model person
+                case model.reminderDraft |> Maybe.andThen (\d -> findReminder d.id model.snapshot.reminders |> Maybe.map (Tuple.pair d)) of
+                    Just ( draft, reminder ) ->
+                        viewReminderPage model reminder draft
 
                     Nothing ->
-                        viewMainShell model
+                        case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
+                            Just person ->
+                                viewPersonPage model person
+
+                            Nothing ->
+                                viewMainShell model
         , if model.showSettings then
             viewSettingsSheet model
 
@@ -1677,6 +2006,135 @@ viewError maybeErr =
                 ]
 
 
+{-| The operator: a line to write what happened or what you want to know, and the
+exchange so far. What it changed in Relay is listed under its answer, each with an undo.
+-}
+viewOperator : Model -> Html Msg
+viewOperator model =
+    let
+        viewAction action =
+            div [ class "operator-action" ]
+                [ span
+                    [ classList [ ( "operator-action-label", True ), ( "undone", action.undone ) ] ]
+                    [ text action.label ]
+                , if action.undone then
+                    span [ class "operator-undone" ] [ text "Undone" ]
+
+                  else
+                    button [ type_ "button", class "btn-secondary", onClick (UndoOperatorAction action.id) ] [ text "Undo" ]
+                ]
+
+        viewEntry entry =
+            div [ class ("operator-entry " ++ entry.who) ]
+                ((if String.isEmpty entry.text then
+                    []
+
+                  else
+                    [ p [ class "operator-text" ] [ text entry.text ] ]
+                 )
+                    ++ List.map viewAction entry.actions
+                )
+    in
+    if not model.operatorConfigured then
+        div [ class "card operator-setup" ]
+            [ div []
+                [ p [ class "banner-warn-title" ] [ text "Operator" ]
+                , p [ class "person-sub wrap" ]
+                    [ text "Write \"chatted with Mona yesterday\" and it's logged. Ask about your relations, set reminders. Needs an OpenRouter API key." ]
+                ]
+            , button [ class "btn-secondary", onClick ToggleSettings ] [ text "Set up" ]
+            ]
+
+    else
+        div [ class "operator" ]
+            [ if List.isEmpty model.operatorConversations && List.isEmpty model.operatorLog then
+                text ""
+
+              else
+                div [ class "section-header" ]
+                    [ span [ class "section-label" ] [ text "Operator" ]
+                    , div [ class "operator-tools" ]
+                        [ if List.isEmpty model.operatorConversations then
+                            text ""
+
+                          else
+                            button [ type_ "button", class "operator-link", onClick ToggleOperatorHistory ]
+                                [ text
+                                    (if model.operatorShowHistory then
+                                        "Hide conversations"
+
+                                     else
+                                        "Conversations · " ++ String.fromInt (List.length model.operatorConversations)
+                                    )
+                                ]
+                        , if List.isEmpty model.operatorLog then
+                            text ""
+
+                          else
+                            button
+                                [ type_ "button"
+                                , class "operator-link"
+                                , onClick NewOperatorConversation
+                                , disabled model.operatorBusy
+                                ]
+                                [ text "New" ]
+                        ]
+                    ]
+            , if model.operatorShowHistory then
+                div [ class "card-list" ]
+                    (List.map
+                        (\c ->
+                            button
+                                [ type_ "button"
+                                , classList
+                                    [ ( "operator-conversation", True )
+                                    , ( "current", model.operatorConversation == Just c.id )
+                                    ]
+                                , onClick (OpenOperatorConversation c.id)
+                                ]
+                                [ span [ class "operator-conversation-title" ] [ text c.title ]
+                                , span [ class "operator-conversation-when mono" ] [ text (dayLabel model.nowLocal c.atLocal) ]
+                                ]
+                        )
+                        model.operatorConversations
+                    )
+
+              else
+                text ""
+            , if List.isEmpty model.operatorLog then
+                text ""
+
+              else
+                div [ class "operator-log" ]
+                    (List.map viewEntry model.operatorLog
+                        ++ [ if model.operatorBusy then
+                                div [ class "operator-entry operator" ] [ p [ class "operator-text waiting" ] [ text "…" ] ]
+
+                             else
+                                text ""
+                           ]
+                    )
+            , Html.form [ class "inline-form", onSubmit SubmitOperator ]
+                [ input
+                    [ type_ "text"
+                    , class "input"
+                    , placeholder "Tell the operator: chatted with Mona yesterday…"
+                    , value model.operatorDraft
+                    , onInput SetOperatorDraft
+                    , attribute "enterkeyhint" "send"
+                    , attribute "autocapitalize" "sentences"
+                    ]
+                    []
+                , button
+                    [ type_ "submit"
+                    , class "btn-primary"
+                    , disabled (model.operatorBusy || String.isEmpty (String.trim model.operatorDraft))
+                    ]
+                    [ text "Send" ]
+                ]
+            ]
+
+
 viewMonitor : Model -> Html Msg
 viewMonitor model =
     let
@@ -1698,7 +2156,8 @@ viewMonitor model =
                 |> List.take 6
     in
     div [ class "section" ]
-        [ if not perms.contacts then
+        [ viewOperator model
+        , if not perms.contacts then
             div [ class "banner-warn" ]
                 [ div []
                     [ p [ class "banner-warn-title" ] [ text "Connect your contact book" ]
@@ -1797,7 +2256,6 @@ viewPeople model =
                                     || String.contains query (String.toLower p.displayName)
                                     || String.contains query (String.toLower p.company)
                                     || String.contains query (String.toLower p.jobTitle)
-                                    || String.contains query (String.toLower p.personalNote)
                                     || List.any (\ph -> String.contains query (String.toLower ph)) p.phones
                                     || List.any (\em -> String.contains query (String.toLower em)) p.emails
                                     || List.any (\tg -> String.contains query (String.toLower tg)) p.tags
@@ -2134,23 +2592,6 @@ viewPersonPage model person =
                 ]
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
-                    [ span [ class "section-label" ] [ text "Notes" ]
-                    , if model.noteDirty then
-                        button [ class "btn-primary", onClick (SaveNote person.lookupKey) ] [ text "Save" ]
-
-                      else
-                        text ""
-                    ]
-                , textarea
-                    [ class "textarea"
-                    , placeholder "Context, preferences, things to remember…"
-                    , value model.noteDraft
-                    , onInput SetNoteDraft
-                    ]
-                    []
-                ]
-            , div [ class "card section" ]
-                [ div [ class "section-header" ]
                     [ span [ class "section-label" ] [ text "Reminders" ] ]
                 , Html.form [ class "reminder-form", onSubmit (SubmitReminder person.lookupKey) ]
                     [ input
@@ -2405,7 +2846,8 @@ openThread target draft model =
 showThread : ThreadTarget -> String -> Model -> ( Model, Cmd Msg )
 showThread target draft model =
     ( { model
-        | smsThread =
+        | reminderDraft = Nothing
+        , smsThread =
             Just
                 { target = target
                 , messages = []
@@ -2456,6 +2898,7 @@ openLaunch launch model =
                 | tab = MessagesTab
                 , selectedPersonKey = Nothing
                 , smsThread = Nothing
+                , reminderDraft = Nothing
                 , backStack = []
                 , newMessageTo = Nothing
                 , shareDraft = Nothing
@@ -3399,16 +3842,8 @@ viewReminderRow model linkToPerson r =
     let
         ( dueText, dueClass ) =
             reminderDueLabel model r
-
-        open =
-            case ( linkToPerson, r.lookupKey ) of
-                ( True, Just key ) ->
-                    [ class "card card-interactive reminder-row", onClick (OpenPerson key) ]
-
-                _ ->
-                    [ class "card reminder-row" ]
     in
-    div open
+    div [ class "card card-interactive reminder-row", onClick (OpenReminder r.id) ]
         [ button
             [ class
                 (if r.completed then
@@ -3457,12 +3892,146 @@ viewReminderRow model linkToPerson r =
         ]
 
 
+{-| A reminder's own page, opened from any reminder row: change what it says and
+when it's due, tick it off, or delete it.
+-}
+viewReminderPage : Model -> Reminder -> ReminderDraft -> Html Msg
+viewReminderPage model r draft =
+    let
+        ( dueText, dueClass ) =
+            reminderDueLabel model r
+
+        person =
+            r.lookupKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people)
+
+        changed =
+            String.trim draft.title /= r.title || String.trim draft.due /= r.dueAt
+
+        -- An overdue reminder can keep its day; otherwise, today or later.
+        earliest =
+            if isIsoDate r.dueAt && r.dueAt < todayIso model then
+                r.dueAt
+
+            else
+                todayIso model
+    in
+    div [ class "shell" ]
+        [ header [ class "topbar" ]
+            [ div [ class "topbar-row" ]
+                [ button [ class "btn-secondary", onClick (NavigateBack 1) ] [ text "← Back" ]
+                , div [ class "topbar-actions" ]
+                    [ button
+                        [ class "btn-primary"
+                        , onClick SaveReminder
+                        , disabled (not changed || not (canSaveReminder draft))
+                        ]
+                        [ text "Save" ]
+                    ]
+                ]
+            ]
+        , viewError model.error
+        , main_ [ class "scroll-body", scrollKey ("reminder:" ++ String.fromInt r.id) ]
+            [ Html.form [ class "card section reminder-form", onSubmit SaveReminder ]
+                [ div [ class "section-header" ]
+                    [ span [ class "section-label" ] [ text "Reminder" ]
+                    , if r.completed then
+                        span [ class "reminder-due" ] [ text "Done" ]
+
+                      else
+                        span [ class dueClass ] [ text dueText ]
+                    ]
+                , label [ class "field" ]
+                    [ text "What"
+                    , input
+                        [ type_ "text"
+                        , class "input"
+                        , placeholder "Follow up on…"
+                        , value draft.title
+                        , onInput SetDraftReminderTitle
+                        ]
+                        []
+                    ]
+                , label [ class "field" ]
+                    [ text "Due"
+                    , input
+                        [ type_ "date"
+                        , class "input reminder-date"
+                        , value draft.due
+                        , Html.Attributes.min earliest
+                        , required True
+                        , onInput SetDraftReminderDue
+                        ]
+                        []
+                    ]
+                ]
+            , case person of
+                Just someone ->
+                    div [ class "section" ]
+                        [ div [ class "section-header" ]
+                            [ span [ class "section-label" ] [ text "About" ] ]
+                        , viewPersonRow model someone
+                        ]
+
+                Nothing ->
+                    text ""
+            , if draft.confirmDelete then
+                div [ class "card section" ]
+                    [ p [ class "person-sub wrap" ] [ text "Delete this reminder? This can't be undone." ]
+                    , div [ class "topbar-row" ]
+                        [ button [ class "link-btn", onClick (SetConfirmDeleteReminder False) ] [ text "Keep" ]
+                        , button [ class "btn-primary", onClick DeleteReminder ] [ text "Delete" ]
+                        ]
+                    ]
+
+              else
+                div [ class "topbar-row" ]
+                    [ button [ class "btn-secondary", onClick (ToggleReminder r.id) ]
+                        [ text
+                            (if r.completed then
+                                "Mark not done"
+
+                             else
+                                "✓ Mark done"
+                            )
+                        ]
+                    , button [ class "link-btn", onClick (SetConfirmDeleteReminder True) ] [ text "Delete reminder" ]
+                    ]
+            ]
+        ]
+
+
+findReminder : Int -> List Reminder -> Maybe Reminder
+findReminder id reminders =
+    List.head (List.filter (\r -> r.id == id) reminders)
+
+
+draftFor : Reminder -> ReminderDraft
+draftFor r =
+    { id = r.id
+    , title = r.title
+    , due =
+        if isIsoDate r.dueAt then
+            r.dueAt
+
+        else
+            ""
+    , confirmDelete = False
+    }
+
+
+{-| A reminder needs words and a day.
+-}
+canSaveReminder : ReminderDraft -> Bool
+canSaveReminder draft =
+    not (String.isEmpty (String.trim draft.title)) && isIsoDate (String.trim draft.due)
+
+
 {-| Dated reminders first, soonest first; undated ones (from before dates were required) last.
 -}
 reminderOrder : Reminder -> ( Int, String )
 reminderOrder r =
     if isIsoDate r.dueAt then
-        ( 0, r.dueAt )
+        ( 0, r.dueAt ++ r.dueTime )
 
     else
         ( 1, "" )
@@ -3482,24 +4051,32 @@ reminderDueLabel model r =
     let
         today =
             todayIso model
+
+        -- A reminder with a time says it: "Today · 15:00".
+        timed label =
+            if String.isEmpty r.dueTime then
+                label
+
+            else
+                label ++ " · " ++ r.dueTime
     in
     if not (isIsoDate r.dueAt) then
         ( "No date", "reminder-due" )
 
     else if r.completed then
-        ( shortDate r.dueAt, "reminder-due" )
+        ( timed (shortDate r.dueAt), "reminder-due" )
 
     else if r.dueAt < today then
         ( "Overdue · " ++ shortDate r.dueAt, "reminder-due overdue" )
 
     else if r.dueAt == today then
-        ( "Today", "reminder-due today" )
+        ( timed "Today", "reminder-due today" )
 
     else if r.dueAt == isoDate (localDay model.nowLocal + 1) then
-        ( "Tomorrow", "reminder-due" )
+        ( timed "Tomorrow", "reminder-due" )
 
     else
-        ( shortDate r.dueAt, "reminder-due" )
+        ( timed (shortDate r.dueAt), "reminder-due" )
 
 
 {-| The date in the reminder form: what was picked, else tomorrow.
@@ -4320,6 +4897,60 @@ viewSettingsSheet model =
             , viewSignalSettings model
             , viewWhatsAppSettings model
             , viewChatSettings perms
+            , viewOperatorSettings model
+            ]
+        ]
+
+
+{-| The operator's model: an OpenRouter API key (kept on the phone, never shown again)
+and which model to ask.
+-}
+viewOperatorSettings : Model -> Html Msg
+viewOperatorSettings model =
+    let
+        changed =
+            not (String.isEmpty (String.trim model.operatorKeyDraft))
+                || (String.trim model.operatorModelDraft /= model.operatorModel)
+    in
+    div [ class "section" ]
+        [ span [ class "section-label" ] [ text "Operator" ]
+        , p [ class "person-sub wrap" ]
+            [ text "The operator on Monitor logs, looks up and reminds from what you write. It asks a model through OpenRouter with your own API key. What you write to it and what it looks up (names, tags, dates, counts, your logged notes) is sent there; the text of your messages is not." ]
+        , Html.form [ class "operator-settings", onSubmit SaveOperatorSettings ]
+            [ input
+                [ type_ "password"
+                , class "input"
+                , placeholder
+                    (if model.operatorConfigured then
+                        "API key saved · paste a new one to replace it"
+
+                     else
+                        "OpenRouter API key (sk-or-…)"
+                    )
+                , value model.operatorKeyDraft
+                , onInput SetOperatorKeyDraft
+                , attribute "autocomplete" "off"
+                ]
+                []
+            , input
+                [ type_ "text"
+                , class "input mono"
+                , placeholder "Model, e.g. anthropic/claude-opus-5.5"
+                , value model.operatorModelDraft
+                , onInput SetOperatorModelDraft
+                , attribute "autocapitalize" "off"
+                , attribute "autocomplete" "off"
+                , attribute "spellcheck" "false"
+                ]
+                []
+            , div [ class "chip-row" ]
+                [ button [ type_ "submit", class "btn-primary", disabled (not changed) ] [ text "Save" ]
+                , if model.operatorConfigured then
+                    button [ type_ "button", class "btn-secondary", onClick RemoveOperatorKey ] [ text "Remove key" ]
+
+                  else
+                    text ""
+                ]
             ]
         ]
 

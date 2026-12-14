@@ -51,7 +51,8 @@ internal object MmsSender {
     }
 
     /** Returns false if Android hasn't reported back in time: it may still go out. */
-    fun send(context: Context, to: String, body: String, attachmentIds: List<String>): Boolean {
+    fun send(context: Context, recipient: String, body: String, attachmentIds: List<String>): Boolean {
+        val to = Channels.plainNumber(recipient)
         val staged = attachmentIds.map {
             Attachments.find(context, it) ?: throw SmsSender.SendFailed("An attachment is gone; attach it again")
         }

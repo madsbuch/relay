@@ -39,6 +39,10 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
 url = "2"
 tauri-plugin-relay-phone = { path = "crates/tauri-plugin-relay-phone" }
+# The operator reaches its model over HTTPS (OpenRouter). The same reqwest and TLS stack
+# the Signal client already links; root certificates compiled in.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+webpki-root-certs = "1"
 
 [profile.release]
 codegen-units = 1

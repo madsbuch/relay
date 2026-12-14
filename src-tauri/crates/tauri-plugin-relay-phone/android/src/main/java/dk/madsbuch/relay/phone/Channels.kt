@@ -29,6 +29,36 @@ internal object Channels {
     fun sameNumber(number: String?, phones: List<String>): Boolean =
         number != null && phones.any { PhoneNumberUtils.compare(it, number) }
 
+    /**
+     * A phone number as digits (and a leading +), the way texts should be sent and stored:
+     * "60 17 84 10" becomes "60178410". Anything that isn't a phone number (a sender name,
+     * an email address) is left as it is.
+     */
+    fun plainNumber(address: String): String {
+        val trimmed = address.trim()
+        val looksLikeNumber = trimmed.any { it.isDigit() } &&
+            trimmed.all { it.isDigit() || it in "+ ()-./\u00A0" }
+        return if (looksLikeNumber) trimmed.filter { it.isDigit() || it == '+' } else trimmed
+    }
+
+    /**
+     * A person's texts: those whose number ends like one of [phones], and every text in
+     * Android's conversations with them ([threadIds], from [MmsStore.threadIdsFor]). The
+     * conversations catch texts stored with a formatted number ("60 17 84 10"), which the
+     * suffix can't match: Relay used to send to a contact's number as written.
+     */
+    private fun personTextSelection(phones: List<String>, threadIds: Collection<Long>): Pair<String, Array<String>>? {
+        val byNumber = numberSelection(Sms.ADDRESS, phones)
+        if (threadIds.isEmpty()) return byNumber
+        val byThread = "${Sms.THREAD_ID} IN (${threadIds.joinToString(",") { "?" }})"
+        val threadArgs = threadIds.map { it.toString() }
+        return if (byNumber == null) {
+            byThread to threadArgs.toTypedArray()
+        } else {
+            "${byNumber.first} OR $byThread" to (byNumber.second.toList() + threadArgs).toTypedArray()
+        }
+    }
+
     fun personHistory(
         resolver: ContentResolver,
         phones: List<String>,
@@ -38,7 +68,7 @@ internal object Channels {
         val events = ArrayList<Pair<Long, JSObject>>()
 
         if (includeSms) {
-            numberSelection(Sms.ADDRESS, phones)?.let { (where, args) ->
+            personTextSelection(phones, MmsStore.threadIdsFor(resolver, phones))?.let { (where, args) ->
                 var count = 0
                 resolver.query(
                     Sms.CONTENT_URI,
@@ -123,11 +153,15 @@ internal object Channels {
      * Selects one Android conversation by [threadId], or every message with any of [phones]
      * (a person can have several numbers, which Android keeps as separate conversations).
      */
-    private fun threadSelection(phones: List<String>, threadId: Long?): Pair<String, Array<String>>? =
+    private fun threadSelection(
+        phones: List<String>,
+        threadId: Long?,
+        personThreads: Collection<Long>,
+    ): Pair<String, Array<String>>? =
         if (threadId != null && threadId > 0) {
             "${Sms.THREAD_ID} = ?" to arrayOf(threadId.toString())
         } else {
-            numberSelection(Sms.ADDRESS, phones)
+            personTextSelection(phones, personThreads)
         }
 
     fun smsThread(
@@ -142,8 +176,9 @@ internal object Channels {
         val byThread = threadId != null && threadId > 0
         val threadIds = HashSet<Long>()
         if (byThread) threadIds.add(threadId!!)
+        val personThreads: Set<Long> = if (byThread) emptySet() else MmsStore.threadIdsFor(resolver, phones)
 
-        threadSelection(phones, threadId)?.let { (numberWhere, numberArgs) ->
+        threadSelection(phones, threadId, personThreads)?.let { (numberWhere, numberArgs) ->
             val where = StringBuilder("(").append(numberWhere).append(")")
             val args = numberArgs.toMutableList()
             where.append(" AND ${Sms.TYPE} != ?")
@@ -187,7 +222,7 @@ internal object Channels {
             }
         }
 
-        if (!byThread) threadIds.addAll(MmsStore.threadIdsFor(resolver, phones))
+        threadIds.addAll(personThreads)
         val mms = MmsStore.rows(resolver, threadIds, before, limit + 1)
         for (row in mms) candidates.add(row.atMs to JSObject().put("mms", row.id))
 
@@ -333,13 +368,13 @@ internal object Channels {
 
     /** Marks a conversation read. Only takes effect for the default SMS app. */
     fun markRead(resolver: ContentResolver, phones: List<String>, threadId: Long?): Int {
-        val (where, args) = threadSelection(phones, threadId) ?: return 0
+        val threads = if (threadId != null && threadId > 0) setOf(threadId) else MmsStore.threadIdsFor(resolver, phones)
+        val (where, args) = threadSelection(phones, threadId, threads) ?: return 0
         val values = ContentValues().apply {
             put(Sms.READ, 1)
             put(Sms.SEEN, 1)
         }
         val texts = resolver.update(Sms.CONTENT_URI, values, "($where) AND ${Sms.READ} = 0", args)
-        val threads = if (threadId != null && threadId > 0) setOf(threadId) else MmsStore.threadIdsFor(resolver, phones)
         return texts + MmsStore.markRead(resolver, threads)
     }
 
