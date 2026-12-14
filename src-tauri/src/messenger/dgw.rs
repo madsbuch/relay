@@ -166,7 +166,7 @@ pub struct Socket {
 }
 
 /// TLS with the Mozilla roots and an explicit crypto provider (Relay links more than one).
-fn tls() -> Result<Arc<rustls::ClientConfig>, FbError> {
+pub fn tls() -> Result<Arc<rustls::ClientConfig>, FbError> {
     let mut roots = rustls::RootCertStore::empty();
     for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
         let _ = roots.add(der.clone());

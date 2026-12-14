@@ -14,6 +14,7 @@
 //! Facebook interfaces.
 
 pub mod dgw;
+mod e2ee;
 pub mod http;
 pub mod lightspeed;
 mod live;
@@ -88,6 +89,8 @@ struct Saved {
 enum Command {
     Login(String, oneshot::Sender<Result<(), String>>),
     Logout(oneshot::Sender<Result<(), String>>),
+    /// Load the page again (for fresh tokens).
+    Reload,
 }
 
 /// Handle to the Messenger thread, kept in Tauri's state.
@@ -107,6 +110,7 @@ impl Messenger {
         }));
         let log = Arc::new(Mutex::new(VecDeque::new()));
         let shared = Arc::new(Shared { app, status: status.clone(), log: log.clone(), data_dir });
+        let worker_tx = tx.clone();
         std::thread::Builder::new()
             .name("messenger".into())
             .spawn(move || {
@@ -125,7 +129,7 @@ impl Messenger {
                         return;
                     }
                 };
-                runtime.block_on(worker(shared, rx));
+                runtime.block_on(worker(shared, rx, worker_tx));
             })
             .expect("spawn Messenger thread");
         Messenger { tx, status, log }
@@ -403,7 +407,7 @@ impl Live {
 
 /// Loads the messages page with the saved session and catches up. The page's own inbox
 /// data comes first; then each database syncs from its cursor (or from scratch).
-async fn connect(shared: &Shared, saved: Saved) -> Result<Live, FbError> {
+async fn connect(shared: &Shared, saved: Saved, e2ee: &e2ee::E2ee) -> Result<Live, FbError> {
     let mut session = Session::new(saved.cookies.clone())?;
     shared.log("loading facebook.com/messages");
     let result = session.load_page().await;
@@ -419,6 +423,17 @@ async fn connect(shared: &Shared, saved: Saved) -> Result<Live, FbError> {
         if session.page.device_id().is_empty() { "missing" } else { "present" },
         if cat.is_empty() { "missing" } else { "present" },
     ));
+    let page = &session.page;
+    let revision = match page.int("SiteData", "client_revision") {
+        0 => page.int("SiteData", "__spin_r"),
+        r => r,
+    };
+    e2ee.configure(e2ee::Config {
+        fbid: own_id.clone(),
+        cat: cat.clone(),
+        app_id: page.text("MessengerWebInitData", "appId"),
+        revision: revision.clamp(0, u32::MAX as i64) as u32,
+    });
     let mut saved = saved;
     saved.name = name.clone();
     saved.cookies = session.cookies.clone();
@@ -500,6 +515,7 @@ async fn sync(shared: &Shared, live: &mut Live, databases: &[i64]) -> Result<usi
 
 /// What the worker loop keeps.
 struct State {
+    e2ee: e2ee::E2ee,
     live: Option<Live>,
     next_try: Option<Instant>,
     /// Wait before loading the page again after a failure.
@@ -524,6 +540,7 @@ impl State {
                 if let Some(old) = shared.load_saved() {
                     if old.cookies.user_id() != cookies.user_id() {
                         let _ = shared.db(|c| index::clear(c));
+                        self.e2ee.forget();
                     }
                 }
                 shared.save(&Saved { cookies, ..Default::default() });
@@ -537,7 +554,14 @@ impl State {
                 self.socket_retry = SOCKET_RETRY_FIRST;
                 let _ = reply.send(Ok(()));
             }
+            Command::Reload => {
+                if self.live.take().is_some() {
+                    shared.log("reloading the page for fresh tokens");
+                    self.next_try = Some(Instant::now());
+                }
+            }
             Command::Logout(reply) => {
+                self.e2ee.logout();
                 self.live = None;
                 self.next_try = None;
                 let _ = std::fs::remove_file(shared.session_path());
@@ -573,8 +597,9 @@ impl State {
     }
 }
 
-async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Command>) {
-    let mut st = State { live: None, next_try: None, retry_in: Duration::from_secs(30), socket_retry: SOCKET_RETRY_FIRST };
+async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Command>, tx: mpsc::UnboundedSender<Command>) {
+    let e2ee = e2ee::E2ee::start(shared.clone(), tx);
+    let mut st = State { e2ee, live: None, next_try: None, retry_in: Duration::from_secs(30), socket_retry: SOCKET_RETRY_FIRST };
 
     shared.refresh_counts();
     match shared.load_saved() {
@@ -603,7 +628,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Command>) {
                         shared.set(|s| s.state = "off".into());
                         continue;
                     };
-                    match connect(&shared, saved).await {
+                    match connect(&shared, saved, &st.e2ee).await {
                         Ok(l) => {
                             st.retry_in = Duration::from_secs(30);
                             shared.refresh_counts();

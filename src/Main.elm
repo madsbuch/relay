@@ -5499,12 +5499,14 @@ viewMessengerSettings model =
                         (span [ class "pill pill-ok" ] [ text "On" ])
                     , p [ class "person-sub wrap" ]
                         [ text "Relay logs every Messenger message, yours and theirs, while it runs. It only reads: answer in Messenger." ]
+                    , p [ class "person-sub wrap" ]
+                        [ text "For encrypted chats Relay joins your account as one more Messenger device (Messenger may say a new device logged in). It gets encrypted messages from then on; earlier ones stay in Messenger. Logging out removes the device." ]
                     , errorNote
                     , copyLog
                     , if model.confirmMessengerLogout then
                         div [ class "card section" ]
                             [ p [ class "person-sub wrap" ]
-                                [ text "Log Relay out of Facebook? Relay ends its session and forgets the Messenger messages it logged. Messenger keeps everything." ]
+                                [ text "Log Relay out of Facebook? Relay ends its session, removes its encrypted-chat device and forgets the Messenger messages it logged. Messenger keeps everything." ]
                             , div [ class "topbar-row" ]
                                 [ button [ class "link-btn", onClick (SetConfirmMessengerLogout False) ] [ text "Keep" ]
                                 , button [ class "btn-primary", onClick MessengerLogout ] [ text "Log out" ]

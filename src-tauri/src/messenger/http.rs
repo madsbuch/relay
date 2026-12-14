@@ -158,18 +158,23 @@ pub fn strip_prefix(body: &str) -> &str {
     body.strip_prefix("for (;;);").unwrap_or(body)
 }
 
+/// An HTTP client with the Mozilla roots that doesn't follow redirects by itself.
+pub fn new_client() -> Result<reqwest::Client, FbError> {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok());
+    reqwest::Client::builder()
+        .tls_certs_only(roots)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(other)
+}
+
 impl Session {
     pub fn new(cookies: Cookies) -> Result<Self, FbError> {
-        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok());
-        let client = reqwest::Client::builder()
-            .tls_certs_only(roots)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(90))
-            .build()
-            .map_err(other)?;
+        let client = new_client()?;
         Ok(Session {
             client,
             cookies,

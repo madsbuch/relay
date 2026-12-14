@@ -193,8 +193,12 @@ What works so far:
 - Their history: once caught up, Relay walks back through the chat list and then through
   each chat, a page every few seconds (newest chats first), until it has every message.
   It remembers how far it got.
-- Names of encrypted chats. Their messages need the encrypted-chat connection, which is
-  still being built.
+- Encrypted chats (most one-to-one chats now): Relay registers itself as one more
+  Messenger device on the account, the way a browser does when you open Messenger, and
+  receives every encrypted message from then on over Messenger's encrypted-chat
+  connection (the WhatsApp protocol). It decrypts them with its own Signal keys, kept in
+  relay.sqlite and `messenger_e2ee.json`. Messages sent before Relay joined aren't sent
+  to new devices; they stay in Messenger's PIN-protected backup.
 
 Every step is written to a connection log (without cookies or message text). "Copy
 connection log" in Settings copies it, for reporting problems.
@@ -204,7 +208,8 @@ Limits:
 - It uses Facebook's private web interfaces, which change without notice, and Facebook's
   terms don't allow unofficial clients: Facebook may ask you to confirm the login, or
   restrict the account.
-- Log out in Settings to end it. Relay then forgets the session and the messages it logged.
+- Log out in Settings to end it. Relay then removes its encrypted-chat device, and forgets
+  the session, its keys and the messages it logged.
 
 ## WhatsApp and Messenger from notifications (experiment)
 
