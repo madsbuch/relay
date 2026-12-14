@@ -193,6 +193,10 @@ pub struct ConversationDto {
     pub category: String,
     /// Names the conversation when it's moved between People and Other.
     pub category_key: String,
+    /// More than one other person: a group text, or a Signal, WhatsApp or Messenger group.
+    pub is_group: bool,
+    /// When it falls due as waiting on your reply (ms), if it does: see `replies`.
+    pub reply_due_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

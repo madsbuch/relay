@@ -15,7 +15,7 @@ import org.json.JSONArray
 import java.util.Calendar
 
 /**
- * The to-do notification: due check-ins and reminders, in one silent notification that
+ * The to-do notification: due check-ins, reminders and replies, in one silent notification that
  * stays until they're done.
  *
  * Relay hands over every open item with the time it falls due ([set]); this keeps them,
@@ -66,13 +66,16 @@ internal object Agenda {
             ensureChannel(context)
             val startOfToday = startOfDay(now)
             val lines = due.map { item ->
-                if (item.dueAt < startOfToday) "${item.title} · overdue" else item.title
+                // A reply is waiting, not overdue: its time is a few hours after they wrote.
+                if (item.dueAt < startOfToday && item.kind != "reply") "${item.title} · overdue" else item.title
             }
             val checkins = due.count { it.kind == "checkin" }
-            val reminders = due.size - checkins
+            val replies = due.count { it.kind == "reply" }
+            val reminders = due.size - checkins - replies
             val summary = listOfNotNull(
                 checkins.takeIf { it > 0 }?.let { if (it == 1) "1 check-in" else "$it check-ins" },
                 reminders.takeIf { it > 0 }?.let { if (it == 1) "1 reminder" else "$it reminders" },
+                replies.takeIf { it > 0 }?.let { if (it == 1) "1 reply" else "$it replies" },
             ).joinToString(" · ")
 
             val style = NotificationCompat.InboxStyle().setBigContentTitle(summary)

@@ -197,6 +197,13 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    reply_dismissals (conversation_key) {
+        conversation_key -> Text,
+        dismissed_at -> BigInt,
+    }
+}
+
 diesel::joinable!(contact_handles -> contacts (contact_id));
 diesel::joinable!(messages -> channels (channel_id));
 diesel::joinable!(messages -> contacts (contact_id));
@@ -218,6 +225,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     people,
     person_tags,
     reminders,
+    reply_dismissals,
     settings,
     signal_contacts,
     signal_discovery,

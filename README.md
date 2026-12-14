@@ -54,6 +54,20 @@ due (`syncAgenda` in `src/main.js`); `Agenda.kt` shows the due ones and wakes it
 next one falls due, at midnight and after a restart, without Relay running. Android 14+
 lets ongoing notifications be swiped away; Relay puts it back.
 
+## Waiting on you
+
+Monitor's "Waiting on You" lists conversations where the other person wrote last, so a
+message doesn't go unanswered. No AI: a conversation waits on you when its latest message
+is theirs, it's one-to-one with someone in People (not a group, not Other), it arrived in the
+last 14 days, and 4 hours have passed (`src-tauri/src/replies.rs`). Writing back clears it;
+so does **Conversation over** (on Monitor, or above the composer in the thread), until they
+write again. Waiting conversations also join the to-do notification.
+
+Relay can't see replies written inside WhatsApp or Messenger, only their notifications. So
+a chat counts as handled once it was opened in its app: its notification tapped, or taken
+down by the app as you read it there (`ChatListener.kt`). Swiping a notification away
+doesn't count.
+
 ## The operator
 
 A line at the top of Monitor where you write what happened or what you want to know:

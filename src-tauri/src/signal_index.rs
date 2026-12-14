@@ -441,6 +441,7 @@ pub fn conversations(conn: &mut SqliteConnection, limit: i64) -> DbResult<Vec<Co
         .map(|r| {
             let (title, phone) = title_for(&r.thread_key, &contacts, &groups);
             let category_key = crate::categories::signal_key(&r.thread_key);
+            let is_group = r.thread_key.starts_with("g:");
             ConversationDto {
                 channel: "signal".into(),
                 thread_id: 0,
@@ -454,6 +455,8 @@ pub fn conversations(conn: &mut SqliteConnection, limit: i64) -> DbResult<Vec<Co
                 unread: r.unread,
                 category: crate::categories::PEOPLE.into(),
                 category_key,
+                is_group,
+                reply_due_at: None,
             }
         })
         .collect())

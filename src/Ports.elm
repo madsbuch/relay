@@ -3,6 +3,7 @@ port module Ports exposing
     , addTag
     , createReminder
     , deleteReminder
+    , dismissReply
     , loadConversations
     , loadSmsThread
     , markSmsRead
@@ -47,6 +48,7 @@ port module Ports exposing
     , sendSms
     , setCheckin
     , setNavDepth
+    , setReplyAgenda
     , setTheme
     , syncAndLoad
     , toggleReminder
@@ -138,6 +140,16 @@ port updateReminder : Encode.Value -> Cmd msg
 
 
 port deleteReminder : Int -> Cmd msg
+
+
+{-| Marks a conversation (by category key) "Conversation over".
+-}
+port dismissReply : String -> Cmd msg
+
+
+{-| The conversations waiting on a reply, for the to-do notification: when each falls due.
+-}
+port setReplyAgenda : List { title : String, dueAt : Int } -> Cmd msg
 
 
 port openContact : String -> Cmd msg

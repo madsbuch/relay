@@ -977,6 +977,16 @@ select {
   -webkit-backdrop-filter: blur(18px);
 }
 
+.waiting-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .thread-reply {
   width: 100%;
   padding: 11px 14px;

@@ -341,6 +341,7 @@ internal object Channels {
             }
         }
 
+        val groups = MmsStore.groupThreadIds(resolver)
         val result = JSArray()
         for ((threadId, entry) in byThread.entries.sortedByDescending { it.value.at }.take(limit)) {
             entry.mms?.let { row ->
@@ -360,7 +361,8 @@ internal object Channels {
                     .put("snippet", entry.snippet)
                     .put("unread", entry.unreadAt.size)
                     .put("unreadAt", unreadAt)
-                    .put("replied", entry.replied),
+                    .put("replied", entry.replied)
+                    .put("isGroup", threadId in groups),
             )
         }
         return result

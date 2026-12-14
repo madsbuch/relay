@@ -245,6 +245,7 @@ impl<R: Runtime> RelayPhone<R> {
                     vec![]
                 },
                 replied: script.iter().any(|m| m.outgoing),
+                is_group: false,
             }
         };
         let mut list = vec![

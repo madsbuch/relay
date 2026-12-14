@@ -272,6 +272,9 @@ type alias Conversation =
     , unread : Int
     , category : String
     , categoryKey : String
+      -- Waiting on your reply from then (they wrote last; see Rust `replies`), if it is.
+    , replyDueAt : Maybe Int
+    , replyDueLocal : Maybe Int
     }
 
 
@@ -582,6 +585,8 @@ conversationDecoder =
         |> andMap (Decode.field "unread" Decode.int)
         |> andMap (Decode.oneOf [ Decode.field "category" Decode.string, Decode.succeed "people" ])
         |> andMap (Decode.oneOf [ Decode.field "category_key" Decode.string, Decode.succeed "" ])
+        |> andMap (Decode.oneOf [ Decode.field "reply_due_at" (Decode.nullable Decode.int), Decode.succeed Nothing ])
+        |> andMap (Decode.oneOf [ Decode.field "reply_due_local" (Decode.nullable Decode.int), Decode.succeed Nothing ])
 
 
 signalStatusDecoder : Decoder SignalStatus
@@ -647,6 +652,7 @@ type Msg
     | SetReminderDue String
     | SubmitReminder String
     | ToggleReminder Int
+    | ConversationOver (List String)
     | SetOperatorDraft String
     | SubmitOperator
     | ReceivedOperatorReply Encode.Value
@@ -1008,6 +1014,20 @@ update msg model =
         ToggleReminder id ->
             ( model, Ports.toggleReminder id )
 
+        ConversationOver keys ->
+            let
+                over c =
+                    if List.member c.categoryKey keys then
+                        { c | replyDueAt = Nothing, replyDueLocal = Nothing }
+
+                    else
+                        c
+
+                next =
+                    { model | conversations = List.map over model.conversations }
+            in
+            ( next, Cmd.batch (syncReplyAgenda next :: List.map Ports.dismissReply keys) )
+
         SetOperatorDraft draft ->
             ( { model | operatorDraft = draft }, Cmd.none )
 
@@ -1343,13 +1363,15 @@ update msg model =
         ReceivedConversations value ->
             case Decode.decodeValue (Decode.field "conversations" (Decode.list conversationDecoder)) value of
                 Ok list ->
-                    ( { model
-                        | conversations = list
-                        , conversationsLoaded = True
-                        , nowLocal = decodeNowLocal value model.nowLocal
-                      }
-                    , Cmd.none
-                    )
+                    let
+                        next =
+                            { model
+                                | conversations = list
+                                , conversationsLoaded = True
+                                , nowLocal = decodeNowLocal value model.nowLocal
+                            }
+                    in
+                    ( next, syncReplyAgenda next )
 
                 Err err ->
                     ( { model | conversationsLoaded = True, error = Just (Decode.errorToString err) }, Cmd.none )
@@ -1842,6 +1864,9 @@ viewMainShell model =
 
         openRemindersCount =
             model.snapshot.reminders |> List.filter (not << .completed) |> List.length
+
+        waitingCount =
+            List.length (waitingOnYou model)
     in
     div [ class "shell" ]
         [ header [ class "topbar" ]
@@ -1852,11 +1877,17 @@ viewMainShell model =
                         [ h1 [ class "brand-title" ] [ text "Relay" ]
                         , p [ class "brand-sub" ]
                             [ text
-                                (if dueCount > 0 || openRemindersCount > 0 then
+                                (if dueCount > 0 || openRemindersCount > 0 || waitingCount > 0 then
                                     String.fromInt dueCount
                                         ++ " check-ins due · "
                                         ++ String.fromInt openRemindersCount
                                         ++ " reminders"
+                                        ++ (if waitingCount > 0 then
+                                                " · " ++ String.fromInt waitingCount ++ " waiting on you"
+
+                                            else
+                                                ""
+                                           )
 
                                  else
                                     String.fromInt (List.length model.snapshot.people) ++ " people synced"
@@ -2091,6 +2122,18 @@ viewMonitor model =
 
           else
             text ""
+        , case waitingOnYou model of
+            [] ->
+                text ""
+
+            waiting ->
+                div [ class "section" ]
+                    [ div [ class "section-header" ]
+                        [ span [ class "section-label" ] [ text "Waiting on You" ]
+                        , span [ class "section-count mono" ] [ text (String.fromInt (List.length waiting)) ]
+                        ]
+                    , div [ class "card-list" ] (List.map (viewWaitingRow model) waiting)
+                    ]
         , div [ class "section" ]
             [ div [ class "section-header" ]
                 [ span [ class "section-label" ] [ text "Check-ins Due" ]
@@ -3144,7 +3187,10 @@ viewSmsThread model thread =
             Keyed.node "main"
                 [ class "thread-scroll", id "sms-thread-scroll" ]
                 (viewThreadItems model threadTitle thread multiNumber)
-        , footer [ class "thread-footer" ] [ viewComposer model thread reply ]
+        , footer [ class "thread-footer" ]
+            [ viewWaitingBar model thread.target
+            , viewComposer model thread reply
+            ]
         ]
 
 
@@ -3735,6 +3781,100 @@ monthShort month =
 
         Time.Dec ->
             "Dec"
+
+
+-- WAITING ON YOU
+
+
+{-| Conversations where they wrote last and the wait is up, longest waiting first.
+-}
+waitingOnYou : Model -> List Conversation
+waitingOnYou model =
+    model.conversations
+        |> List.filter
+            (\c ->
+                case c.replyDueLocal of
+                    Just due ->
+                        due <= model.nowLocal
+
+                    Nothing ->
+                        False
+            )
+        |> List.sortBy .atLocal
+
+
+{-| The waiting conversations behind an open thread (a person's texts can span numbers),
+waiting or not yet due.
+-}
+waitingInThread : Model -> ThreadTarget -> List Conversation
+waitingInThread model target =
+    let
+        matches c =
+            case target of
+                ChatThread channel key ->
+                    c.channel == channel && c.threadKey == key
+
+                ConversationThread threadId address ->
+                    c.channel == "sms" && ((threadId > 0 && c.threadId == threadId) || c.address == address)
+
+                PersonThread key ->
+                    c.channel == "sms" && (personForAddress model.snapshot.people c.address |> Maybe.map .lookupKey) == Just key
+    in
+    model.conversations |> List.filter (\c -> c.replyDueAt /= Nothing && matches c)
+
+
+viewWaitingRow : Model -> Conversation -> Html Msg
+viewWaitingRow model convo =
+    article [ class "card card-interactive convo-row", onClick (OpenConversation convo) ]
+        [ div [ class "person-main" ]
+            [ div [ class "person-info" ]
+                [ div [ class "convo-top" ]
+                    [ span [ class "person-name" ] [ text (conversationName model convo) ]
+                    , span [ class "convo-meta" ]
+                        [ span [ class ("channel-tag channel-" ++ convo.channel) ] [ text (channelName convo.channel) ]
+                        , span [ class "convo-time mono" ] [ text (formatRelativeLocal model.nowLocal convo.atLocal) ]
+                        ]
+                    ]
+                , div [ class "convo-bottom" ]
+                    [ span [ class "convo-snippet" ] [ text (String.replace "\n" " " convo.snippet) ]
+                    , button
+                        [ class "btn-secondary btn-small"
+                        , Html.Events.stopPropagationOn "click" (Decode.succeed ( ConversationOver [ convo.categoryKey ], True ))
+                        , title "No reply needed: hide it until they write again"
+                        ]
+                        [ text "Conversation over" ]
+                    ]
+                ]
+            ]
+        ]
+
+
+{-| In a thread they wrote last in: say so, and let it be marked over.
+-}
+viewWaitingBar : Model -> ThreadTarget -> Html Msg
+viewWaitingBar model target =
+    case waitingInThread model target of
+        [] ->
+            text ""
+
+        waiting ->
+            div [ class "waiting-bar" ]
+                [ span [] [ text "They wrote last" ]
+                , button [ class "link-btn", onClick (ConversationOver (List.map .categoryKey waiting)) ]
+                    [ text "Conversation over" ]
+                ]
+
+
+{-| Waiting conversations for the to-do notification, each from when it falls due.
+-}
+syncReplyAgenda : Model -> Cmd Msg
+syncReplyAgenda model =
+    model.conversations
+        |> List.filterMap
+            (\c ->
+                Maybe.map (\due -> { title = "Reply to " ++ conversationName model c, dueAt = due }) c.replyDueAt
+            )
+        |> Ports.setReplyAgenda
 
 
 
@@ -4618,14 +4758,13 @@ viewNewMessage model =
                 ]
 
 
-viewConversationRow : Model -> Conversation -> Html Msg
-viewConversationRow model convo =
+{-| Who a conversation is with: the person in contacts, else the chat's own name or number.
+-}
+conversationName : Model -> Conversation -> String
+conversationName model convo =
     let
-        isSignal =
-            convo.channel == "signal"
-
         person =
-            if isSignal then
+            if convo.channel == "signal" then
                 signalPerson model convo.threadKey
 
             else if isChatChannel convo.channel then
@@ -4633,16 +4772,22 @@ viewConversationRow model convo =
 
             else
                 personForAddress model.snapshot.people convo.address
+    in
+    Maybe.map .displayName person
+        |> Maybe.withDefault
+            (if convo.channel /= "sms" then
+                convo.title
 
+             else
+                convo.address
+            )
+
+
+viewConversationRow : Model -> Conversation -> Html Msg
+viewConversationRow model convo =
+    let
         name =
-            Maybe.map .displayName person
-                |> Maybe.withDefault
-                    (if convo.channel /= "sms" then
-                        convo.title
-
-                     else
-                        convo.address
-                    )
+            conversationName model convo
 
         prefix =
             if convo.status == "failed" then

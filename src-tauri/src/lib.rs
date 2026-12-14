@@ -2,10 +2,12 @@ mod agent;
 mod categories;
 mod db;
 mod models;
+mod replies;
 mod schema;
 mod signal;
 mod signal_index;
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use diesel::sqlite::SqliteConnection;
@@ -176,13 +178,14 @@ async fn list_conversations(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ConversationDto>, String> {
-    let (marks, signal, moved, contacts) = {
+    let (marks, signal, moved, contacts, dismissed) = {
         let mut conn = lock_db(&state)?;
         (
             db::sms_read_marks(&mut conn)?,
             signal_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?,
             categories::overrides(&mut conn)?,
             categories::contact_suffixes(&mut conn)?,
+            replies::dismissals(&mut conn)?,
         )
     };
     let conversations = match app.relay_phone().conversations(CONVERSATION_LIMIT).await {
@@ -217,17 +220,28 @@ async fn list_conversations(
                 unread,
                 category,
                 category_key,
+                is_group: c.is_group,
+                reply_due_at: None,
             }
         })
         .collect();
     all.extend(signal);
+    let chats = app
+        .relay_phone()
+        .chat_conversations(CONVERSATION_LIMIT)
+        .await
+        .unwrap_or_default();
+    // When each chat was last opened in its own app, where Relay can't see replies.
+    let opened: HashMap<String, i64> = chats
+        .iter()
+        .map(|c| (format!("{}:{}", c.app, c.thread_key), c.opened_at))
+        .collect();
     all.extend(
-        app.relay_phone()
-            .chat_conversations(CONVERSATION_LIMIT)
-            .await
-            .unwrap_or_default()
+        chats
             .into_iter()
             .map(|c| ConversationDto {
+                is_group: c.is_group,
+                reply_due_at: None,
                 category_key: format!("{}:{}", c.app, c.thread_key),
                 channel: c.app,
                 thread_id: 0,
@@ -242,13 +256,28 @@ async fn list_conversations(
                 category: categories::PEOPLE.into(),
             }),
     );
+    let now = db::now_ms();
     for convo in &mut all {
         if let Some(category) = moved.get(&convo.category_key) {
             convo.category = category.clone();
         }
+        let handling = replies::Handling {
+            is_group: convo.is_group,
+            opened_at: opened.get(&convo.category_key).copied().unwrap_or(0),
+            dismissed_at: dismissed.get(&convo.category_key).copied().unwrap_or(0),
+        };
+        convo.reply_due_at = replies::reply_due_at(convo, handling, now);
     }
     all.sort_by(|a, b| b.at.cmp(&a.at));
     Ok(all)
+}
+
+/// Marks a conversation "Conversation over": it no longer waits on a reply, until they
+/// write again.
+#[tauri::command]
+fn dismiss_reply(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    let mut conn = lock_db(&state)?;
+    replies::dismiss(&mut conn, &key, db::now_ms())
 }
 
 /// Moves a conversation between People and Other; it stays there.
@@ -869,6 +898,7 @@ pub fn run() {
             set_agenda,
             list_sims,
             set_conversation_category,
+            dismiss_reply,
             set_sms_sim,
             request_permission,
             get_person_timeline,

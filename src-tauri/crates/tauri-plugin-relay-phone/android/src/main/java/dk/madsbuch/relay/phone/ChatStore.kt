@@ -16,7 +16,7 @@ import app.tauri.plugin.JSObject
  * Relay or shown in the notification.
  */
 internal class ChatStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "relay_chats.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "relay_chats.db", null, 2) {
 
     companion object {
         @Volatile
@@ -48,6 +48,7 @@ internal class ChatStore private constructor(context: Context) :
                 phone TEXT NOT NULL DEFAULT '',
                 is_group INTEGER NOT NULL DEFAULT 0,
                 read_at INTEGER NOT NULL DEFAULT 0,
+                opened_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (app, thread_key))""",
         )
         db.execSQL(
@@ -63,7 +64,11 @@ internal class ChatStore private constructor(context: Context) :
         db.execSQL("CREATE INDEX messages_thread ON messages (app, thread_key, at)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE threads ADD COLUMN opened_at INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     /**
      * Records a chat and its messages; returns how many messages were new. A notification
@@ -162,6 +167,22 @@ internal class ChatStore private constructor(context: Context) :
         ) > 0
     }
 
+    /**
+     * The chat was opened in its own app (its notification tapped, or taken down by the
+     * app as the chat was read there). Relay can't see replies written in WhatsApp or
+     * Messenger, so this is what counts as handled for "waiting on you".
+     */
+    @Synchronized
+    fun markOpened(app: String, key: String, at: Long = System.currentTimeMillis()): Boolean {
+        val values = ContentValues().apply { put("opened_at", at) }
+        return writableDatabase.update(
+            "threads",
+            values,
+            "app = ? AND thread_key = ? AND opened_at < ?",
+            arrayOf(app, key, at.toString()),
+        ) > 0
+    }
+
     fun packageOf(app: String, key: String): String? =
         readableDatabase.rawQuery(
             "SELECT package FROM threads WHERE app = ? AND thread_key = ?",
@@ -180,7 +201,8 @@ internal class ChatStore private constructor(context: Context) :
         readableDatabase.rawQuery(
             """SELECT t.app, t.thread_key, t.title, t.phone, t.is_group, m.direction, m.at, m.body, m.sender,
                       (SELECT COUNT(*) FROM messages u WHERE u.app = t.app AND u.thread_key = t.thread_key
-                          AND u.direction = 'incoming' AND u.at > t.read_at) AS unread
+                          AND u.direction = 'incoming' AND u.at > t.read_at) AS unread,
+                      t.opened_at
                  FROM threads t
                  JOIN messages m ON m.id = (SELECT x.id FROM messages x
                                              WHERE x.app = t.app AND x.thread_key = t.thread_key
@@ -204,7 +226,8 @@ internal class ChatStore private constructor(context: Context) :
                         .put("direction", c.getString(5))
                         .put("at", c.getLong(6))
                         .put("snippet", snippet.take(SNIPPET_CHARS))
-                        .put("unread", c.getLong(9)),
+                        .put("unread", c.getLong(9))
+                        .put("openedAt", c.getLong(10)),
                 )
             }
         }

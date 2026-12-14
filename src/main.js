@@ -91,12 +91,18 @@ const app = Elm.Main.init({
   },
 });
 
-// The to-do notification (Agenda.kt): every open check-in and dated reminder with the
-// moment it falls due; Android shows the due ones and wakes itself for the rest.
+// The to-do notification (Agenda.kt): every open check-in, dated reminder and
+// conversation waiting on a reply, with the moment it falls due; Android shows the due
+// ones and wakes itself for the rest.
 // A check-in falls due at local midnight once its cadence has passed in calendar days,
-// like isCheckinDue in Main.elm; a reminder at the start of its day.
+// like isCheckinDue in Main.elm; a reminder at the start of its day; a reply a few hours
+// after they wrote (Rust `replies`).
 let lastAgenda = null;
-function syncAgenda(snap) {
+let lastSnap = null;
+let replyItems = [];
+function syncAgenda(snap = lastSnap) {
+  if (!snap) return;
+  lastSnap = snap;
   const items = [];
   for (const person of snap.people) {
     const cadence = person.checkin_days;
@@ -117,6 +123,9 @@ function syncAgenda(snap) {
     const dueAt = new Date(+date[1], +date[2] - 1, +date[3], +(date[4] || 0), +(date[5] || 0)).getTime();
     const title = reminder.person_name ? `${reminder.person_name}: ${reminder.title}` : reminder.title;
     items.push({ kind: "reminder", title, dueAt });
+  }
+  for (const reply of replyItems) {
+    items.push({ kind: "reply", title: reply.title, dueAt: reply.dueAt });
   }
   const json = JSON.stringify(items);
   if (json === lastAgenda) return;
@@ -182,10 +191,13 @@ app.ports.loadSmsThread.subscribe(
   },
 );
 
-app.ports.loadConversations.subscribe(async () => {
+async function loadConversations() {
   try {
     const conversations = await invoke("list_conversations");
-    for (const c of conversations) c.at_local = localMs(c.at);
+    for (const c of conversations) {
+      c.at_local = localMs(c.at);
+      c.reply_due_local = c.reply_due_at == null ? null : localMs(c.reply_due_at);
+    }
     app.ports.onConversations.send({
       conversations,
       now_local: localMs(Date.now()),
@@ -193,6 +205,19 @@ app.ports.loadConversations.subscribe(async () => {
   } catch (err) {
     app.ports.onError.send(errorText(err));
   }
+}
+
+app.ports.loadConversations.subscribe(loadConversations);
+
+app.ports.dismissReply.subscribe(async (key) => {
+  await callVoid("dismiss_reply", { key });
+});
+
+// Conversations waiting on a reply, from Main.elm (which names them), for the to-do
+// notification.
+app.ports.setReplyAgenda.subscribe((items) => {
+  replyItems = items;
+  syncAgenda();
 });
 
 app.ports.markSmsRead.subscribe(({ lookupKey, threadId, address, chat }) => {

@@ -235,6 +235,20 @@ internal object MmsStore {
         return result
     }
 
+    /** Android's conversations with more than one other person (group texts). */
+    fun groupThreadIds(resolver: ContentResolver): Set<Long> {
+        val result = HashSet<Long>()
+        try {
+            resolver.query(SIMPLE_THREADS, arrayOf(Threads._ID, Threads.RECIPIENT_IDS), null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if ((cursor.getString(1) ?: "").trim().contains(' ')) result.add(cursor.getLong(0))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
     /** Marks a conversation's MMS read. Only takes effect for the default SMS app. */
     fun markRead(resolver: ContentResolver, threadIds: Collection<Long>): Int {
         if (threadIds.isEmpty()) return 0

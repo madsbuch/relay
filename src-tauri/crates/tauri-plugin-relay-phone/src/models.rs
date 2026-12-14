@@ -120,6 +120,9 @@ pub struct Conversation {
     /// The user has written in this conversation.
     #[serde(default)]
     pub replied: bool,
+    /// A group text (more than one other person).
+    #[serde(default)]
+    pub is_group: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -190,6 +193,9 @@ pub struct ChatConversation {
     pub snippet: String,
     #[serde(default)]
     pub unread: i64,
+    /// When the chat was last opened in its own app (ms; 0 if never seen).
+    #[serde(default)]
+    pub opened_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

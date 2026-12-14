@@ -185,8 +185,14 @@ class ChatListener : NotificationListenerService() {
         }
         val key = threadKey(sbn, NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(sbn.notification), sbn.notification.extras)
         live.entries.removeIf { it.value.notificationKey == sbn.key }
+        // Tapped, or taken down by the app itself as the chat was read there: opened in
+        // the app, where any reply is out of Relay's sight. A swipe is only "read".
+        val opened = reason == REASON_CLICK || reason == REASON_APP_CANCEL || reason == REASON_APP_CANCEL_ALL
         work.execute {
-            if (ChatStore.get(this).markRead(app, key)) RelayEvents.smsChanged()
+            val store = ChatStore.get(this)
+            val read = store.markRead(app, key)
+            val handled = opened && store.markOpened(app, key)
+            if (read || handled) RelayEvents.smsChanged()
         }
     }
 
