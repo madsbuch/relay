@@ -12,12 +12,15 @@ use std::sync::Mutex;
 
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::db::{self, err, DbResult, LoggedTouch};
 use crate::models::{CreateReminderInput, LogTouchpointInput};
-use crate::schema::{people, person_tags, reminders, signal_messages, tags, touchpoints};
+use crate::schema::{
+    operator_actions, operator_conversations, operator_messages, people, person_tags, reminders, signal_messages, tags,
+    touchpoints,
+};
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5.5";
 pub const KEY_SETTING: &str = "openrouter_key";
@@ -27,7 +30,7 @@ const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Tool rounds in one turn before the operator must answer.
 const MAX_ROUNDS: usize = 12;
-/// Messages kept of the conversation; older turns are dropped whole.
+/// Messages of a conversation the model is sent; older turns are left out whole.
 const MAX_HISTORY: usize = 60;
 
 /// The phone's clock when the user wrote: the moment, and its offset from UTC.
@@ -112,9 +115,10 @@ fn weekday(day: i64) -> &'static str {
     WEEKDAYS[day.rem_euclid(7) as usize]
 }
 
-// --- What the operator did, and how to take it back ---
+// --- Conversations, kept in the database ---
 
-#[derive(Debug, Clone)]
+/// How to take back something the operator did.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Undo {
     Touchpoint { lookup_key: String, logged: LoggedTouch },
     Reminder { id: i32 },
@@ -122,78 +126,229 @@ enum Undo {
     Checkin { lookup_key: String, before: Option<i32> },
 }
 
-#[derive(Debug, Clone)]
-struct Action {
-    id: u32,
-    label: String,
-    undo: Undo,
-    undone: bool,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionDto {
-    pub id: u32,
+    pub id: i32,
     pub label: String,
     pub undone: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Reply {
+    /// The conversation the line went to: a new one when none was named.
+    pub conversation_id: i32,
     pub text: String,
     /// What this turn changed in Relay, each of which can be undone.
     pub actions: Vec<ActionDto>,
 }
 
-#[derive(Default)]
-struct Conversation {
-    messages: Vec<Value>,
-    actions: Vec<Action>,
-    next_action: u32,
+/// A conversation in the list of them.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationSummary {
+    pub id: i32,
+    pub title: String,
+    pub updated_at: i64,
 }
 
-/// The operator's conversation, kept for as long as the app runs.
+/// A line of a conversation as the user sees it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    /// "you" or "operator".
+    pub who: &'static str,
+    pub text: String,
+    pub actions: Vec<ActionDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationDto {
+    pub id: i32,
+    pub title: String,
+    pub entries: Vec<Entry>,
+}
+
+/// All conversations, the one last written in first.
+pub fn conversations(conn: &mut SqliteConnection) -> DbResult<Vec<ConversationSummary>> {
+    let rows = operator_conversations::table
+        .order(operator_conversations::updated_at.desc())
+        .select((operator_conversations::id, operator_conversations::title, operator_conversations::updated_at))
+        .load::<(i32, String, i64)>(conn)
+        .map_err(err)?;
+    Ok(rows.into_iter().map(|(id, title, updated_at)| ConversationSummary { id, title, updated_at }).collect())
+}
+
+/// One conversation as it reads: what the user wrote, what the operator answered and did.
+/// The tool calls in between, and notes to the model, are left out.
+pub fn conversation(conn: &mut SqliteConnection, id: i32) -> DbResult<ConversationDto> {
+    let title = operator_conversations::table
+        .find(id)
+        .select(operator_conversations::title)
+        .first::<String>(conn)
+        .optional()
+        .map_err(err)?
+        .ok_or("That conversation is gone.")?;
+    let mut actions: HashMap<i32, Vec<ActionDto>> = HashMap::new();
+    let done = operator_actions::table
+        .filter(operator_actions::conversation_id.eq(id))
+        .order(operator_actions::id.asc())
+        .select((operator_actions::id, operator_actions::message_id, operator_actions::label, operator_actions::undone))
+        .load::<(i32, i32, String, i32)>(conn)
+        .map_err(err)?;
+    for (action_id, message_id, label, undone) in done {
+        actions.entry(message_id).or_default().push(ActionDto { id: action_id, label, undone: undone != 0 });
+    }
+    let rows = operator_messages::table
+        .filter(operator_messages::conversation_id.eq(id))
+        .order(operator_messages::id.asc())
+        .select((operator_messages::id, operator_messages::kind, operator_messages::payload))
+        .load::<(i32, String, String)>(conn)
+        .map_err(err)?;
+    let mut entries = Vec::new();
+    for (message_id, kind, payload) in rows {
+        let message: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        let text = message.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let done = actions.remove(&message_id).unwrap_or_default();
+        match kind.as_str() {
+            "user" => entries.push(Entry { who: "you", text, actions: vec![] }),
+            "assistant" if message.get("tool_calls").and_then(Value::as_array).is_none_or(Vec::is_empty) => {
+                entries.push(Entry { who: "operator", text, actions: done })
+            }
+            _ => {}
+        }
+    }
+    Ok(ConversationDto { id, title, entries })
+}
+
+/// The messages of a conversation as the model gets them: the newest, from a user's line on.
+fn history(conn: &mut SqliteConnection, id: i32) -> DbResult<Vec<Value>> {
+    let payloads = operator_messages::table
+        .filter(operator_messages::conversation_id.eq(id))
+        .order(operator_messages::id.asc())
+        .select(operator_messages::payload)
+        .load::<String>(conn)
+        .map_err(err)?;
+    let mut messages: Vec<Value> = payloads.iter().filter_map(|p| serde_json::from_str(p).ok()).collect();
+    if messages.len() > MAX_HISTORY {
+        let from = messages.len() - MAX_HISTORY;
+        let start = (from..messages.len()).find(|i| messages[*i]["role"] == "user").unwrap_or(messages.len());
+        messages.drain(..start);
+    }
+    Ok(messages)
+}
+
+fn kind_of(message: &Value) -> &'static str {
+    match message["role"].as_str() {
+        Some("user") => "user",
+        Some("tool") => "tool",
+        _ => "assistant",
+    }
+}
+
+/// A conversation is named by its first line.
+fn title_of(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 60 {
+        line.to_string()
+    } else {
+        format!("{}…", line.chars().take(59).collect::<String>().trim_end())
+    }
+}
+
+/// Saves a turn: its messages, and under the last of them what the operator did.
+fn save_turn(
+    conn: &mut SqliteConnection,
+    conversation_id: Option<i32>,
+    first_line: &str,
+    messages: &[Value],
+    done: Vec<(String, Undo)>,
+    now: i64,
+) -> DbResult<(i32, Vec<ActionDto>)> {
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        let conversation_id = match conversation_id {
+            Some(id) => {
+                diesel::update(operator_conversations::table.find(id))
+                    .set(operator_conversations::updated_at.eq(now))
+                    .execute(tx)?;
+                id
+            }
+            None => diesel::insert_into(operator_conversations::table)
+                .values((
+                    operator_conversations::title.eq(title_of(first_line)),
+                    operator_conversations::created_at.eq(now),
+                    operator_conversations::updated_at.eq(now),
+                ))
+                .returning(operator_conversations::id)
+                .get_result::<i32>(tx)?,
+        };
+        let mut last = 0;
+        for message in messages {
+            last = diesel::insert_into(operator_messages::table)
+                .values((
+                    operator_messages::conversation_id.eq(conversation_id),
+                    operator_messages::kind.eq(kind_of(message)),
+                    operator_messages::payload.eq(message.to_string()),
+                    operator_messages::at.eq(now),
+                ))
+                .returning(operator_messages::id)
+                .get_result::<i32>(tx)?;
+        }
+        let mut actions = Vec::with_capacity(done.len());
+        for (label, undo) in done {
+            let id = diesel::insert_into(operator_actions::table)
+                .values((
+                    operator_actions::conversation_id.eq(conversation_id),
+                    operator_actions::message_id.eq(last),
+                    operator_actions::label.eq(&label),
+                    operator_actions::undo.eq(serde_json::to_string(&undo).unwrap_or_default()),
+                ))
+                .returning(operator_actions::id)
+                .get_result::<i32>(tx)?;
+            actions.push(ActionDto { id, label, undone: false });
+        }
+        Ok((conversation_id, actions))
+    })
+    .map_err(err)
+}
+
+/// Takes back one thing the operator did, whichever conversation it was in, and leaves
+/// a note there for the model.
+pub fn undo(conn: &mut SqliteConnection, action_id: i32) -> DbResult<()> {
+    let (conversation_id, label, how, undone) = operator_actions::table
+        .find(action_id)
+        .select((operator_actions::conversation_id, operator_actions::label, operator_actions::undo, operator_actions::undone))
+        .first::<(i32, String, String, i32)>(conn)
+        .optional()
+        .map_err(err)?
+        .ok_or("Nothing to undo.")?;
+    if undone != 0 {
+        return Ok(());
+    }
+    match serde_json::from_str::<Undo>(&how).map_err(err)? {
+        Undo::Touchpoint { lookup_key, logged } => db::undo_touchpoint(conn, &lookup_key, &logged)?,
+        Undo::Reminder { id } => db::delete_reminder(conn, id)?,
+        Undo::ReminderToggle { id } => db::toggle_reminder(conn, id)?,
+        Undo::Checkin { lookup_key, before } => db::set_checkin(conn, &lookup_key, before)?,
+    }
+    diesel::update(operator_actions::table.find(action_id))
+        .set(operator_actions::undone.eq(1))
+        .execute(conn)
+        .map_err(err)?;
+    let note = json!({ "role": "user", "content": format!("(The user undid this: {label}.)") });
+    diesel::insert_into(operator_messages::table)
+        .values((
+            operator_messages::conversation_id.eq(conversation_id),
+            operator_messages::kind.eq("note"),
+            operator_messages::payload.eq(note.to_string()),
+            operator_messages::at.eq(db::now_ms()),
+        ))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
+}
+
+/// Lets one line be answered at a time.
 #[derive(Default)]
 pub struct Operator {
-    conversation: Mutex<Conversation>,
-    /// One turn at a time.
     turn: tokio::sync::Mutex<()>,
-}
-
-impl Operator {
-    pub fn reset(&self) {
-        if let Ok(mut c) = self.conversation.lock() {
-            c.messages.clear();
-        }
-    }
-
-    /// Takes back one thing the operator did.
-    pub fn undo(&self, conn: &Mutex<SqliteConnection>, id: u32) -> DbResult<()> {
-        let undo = {
-            let c = self.conversation.lock().map_err(err)?;
-            let action = c.actions.iter().find(|a| a.id == id).ok_or("Nothing to undo.")?;
-            if action.undone {
-                return Ok(());
-            }
-            action.undo.clone()
-        };
-        {
-            let mut conn = conn.lock().map_err(err)?;
-            match &undo {
-                Undo::Touchpoint { lookup_key, logged } => db::undo_touchpoint(&mut conn, lookup_key, logged)?,
-                Undo::Reminder { id } => db::delete_reminder(&mut conn, *id)?,
-                Undo::ReminderToggle { id } => db::toggle_reminder(&mut conn, *id)?,
-                Undo::Checkin { lookup_key, before } => db::set_checkin(&mut conn, lookup_key, *before)?,
-            }
-        }
-        let mut c = self.conversation.lock().map_err(err)?;
-        if let Some(action) = c.actions.iter_mut().find(|a| a.id == id) {
-            action.undone = true;
-            let note = format!("(The user undid this: {}.)", action.label);
-            // The model should know, the next time it is asked something.
-            c.messages.push(json!({ "role": "user", "content": note }));
-        }
-        Ok(())
-    }
 }
 
 // --- Reaching the model and the phone ---
@@ -891,37 +1046,32 @@ async fn run_tool<B: Backend>(
     Ok(written.result)
 }
 
-/// Drops the oldest turns once the conversation is long, always from a user's line on.
-fn trim_history(messages: &mut Vec<Value>) {
-    if messages.len() <= MAX_HISTORY {
-        return;
-    }
-    let from = messages.len() - MAX_HISTORY;
-    let start = (from..messages.len())
-        .find(|i| messages[*i]["role"] == "user")
-        .unwrap_or(messages.len());
-    messages.drain(..start);
-}
-
-/// One turn: the user's line in, the operator's answer out, with whatever it did on the way.
+/// One turn: the user's line in, the operator's answer out, with whatever it did on the
+/// way. The line goes to the conversation named, or starts a new one.
 pub async fn converse<B: Backend>(
     backend: &B,
     operator: &Operator,
     conn: &Mutex<SqliteConnection>,
     model: &str,
     clock: Clock,
+    conversation_id: Option<i32>,
     text: &str,
 ) -> Result<Reply, String> {
     let _turn = operator.turn.lock().await;
-    let mut messages = operator.conversation.lock().map_err(err)?.messages.clone();
-    messages.push(json!({ "role": "user", "content": text }));
+    let lock = || conn.lock().map_err(|_| "Database lock poisoned".to_string());
+    let before = match conversation_id {
+        Some(id) => history(&mut *lock()?, id)?,
+        None => vec![],
+    };
+    // This turn's messages, saved when it ends.
+    let mut turn = vec![json!({ "role": "user", "content": text })];
 
     let mut done: Vec<(String, Undo)> = Vec::new();
     let mut answer: Option<String> = None;
     let mut failure: Option<String> = None;
     for _ in 0..MAX_ROUNDS {
         let mut sent = vec![json!({ "role": "system", "content": system_prompt(clock) })];
-        sent.extend(messages.iter().cloned());
+        sent.extend(before.iter().chain(turn.iter()).cloned());
         let body = json!({ "model": model, "messages": sent, "tools": tools(), "max_tokens": 4000 });
         let response = match backend.chat(&body).await {
             Ok(response) => response,
@@ -937,7 +1087,7 @@ pub async fn converse<B: Backend>(
         let calls: Vec<Value> = message.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
         let said = message.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
         // Kept as sent, so whatever the model needs to see again (its reasoning) is there.
-        messages.push(message);
+        turn.push(message);
         if calls.is_empty() {
             answer = Some(said);
             break;
@@ -953,7 +1103,7 @@ pub async fn converse<B: Backend>(
                 Ok(value) => value.to_string(),
                 Err(e) => json!({ "error": e }).to_string(),
             };
-            messages.push(json!({
+            turn.push(json!({
                 "role": "tool",
                 "tool_call_id": call.get("id").cloned().unwrap_or(Value::Null),
                 "content": content,
@@ -961,36 +1111,25 @@ pub async fn converse<B: Backend>(
         }
     }
 
-    let mut conversation = operator.conversation.lock().map_err(err)?;
-    let actions: Vec<ActionDto> = done
-        .into_iter()
-        .map(|(label, undo)| {
-            conversation.next_action += 1;
-            let id = conversation.next_action;
-            conversation.actions.push(Action { id, label: label.clone(), undo, undone: false });
-            ActionDto { id, label, undone: false }
-        })
-        .collect();
-
     let text = match (answer, failure) {
-        (Some(text), _) => {
-            trim_history(&mut messages);
-            conversation.messages = messages;
-            text
-        }
+        (Some(text), _) => text,
         // Nothing was changed: the line is forgotten, as if it wasn't sent.
-        (None, Some(e)) if actions.is_empty() => return Err(e),
+        (None, Some(e)) if done.is_empty() => return Err(e),
         // Something was changed before it failed (or it never stopped calling tools): the
         // conversation keeps what happened, closed off so it stays well-formed.
         (None, failure) => {
             let text = failure.unwrap_or_else(|| "I did this much and then lost the thread. Ask again for the rest.".into());
-            messages.push(json!({ "role": "assistant", "content": text }));
-            trim_history(&mut messages);
-            conversation.messages = messages;
+            turn.push(json!({ "role": "assistant", "content": text }));
             text
         }
     };
-    Ok(Reply { text, actions })
+    let (conversation_id, actions) = save_turn(&mut *lock()?, conversation_id, text_title(&turn), &turn, done, clock.now_ms)?;
+    Ok(Reply { conversation_id, text, actions })
+}
+
+/// The user's line that opened a turn.
+fn text_title(turn: &[Value]) -> &str {
+    turn.first().and_then(|m| m["content"].as_str()).unwrap_or("")
 }
 
 #[cfg(test)]
@@ -1120,6 +1259,7 @@ mod tests {
             &conn,
             DEFAULT_MODEL,
             clock(),
+            None,
             "chatted with Mona Jensen yesterday on WhatsApp",
         ))
         .expect("reply");
@@ -1143,12 +1283,12 @@ mod tests {
         // No longer due: in touch yesterday, on a 14-day cadence.
         assert!(!person(&mut conn.lock().unwrap(), "mona").unwrap().due(c));
 
-        operator.undo(&conn, reply.actions[0].id).expect("undo");
+        undo(&mut conn.lock().unwrap(), reply.actions[0].id).expect("undo");
         assert_eq!(last(&conn), (None, None));
         let left: i64 = touchpoints::table.count().get_result(&mut *conn.lock().unwrap()).unwrap();
         assert_eq!(left, 0);
         // Undoing twice changes nothing.
-        operator.undo(&conn, reply.actions[0].id).expect("undo again");
+        undo(&mut conn.lock().unwrap(), reply.actions[0].id).expect("undo again");
     }
 
     #[test]
@@ -1163,7 +1303,7 @@ mod tests {
             ]),
             says("Done."),
         ]);
-        let reply = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), "…")).expect("reply");
+        let reply = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), None, "…")).expect("reply");
         assert_eq!(
             reply.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
             vec!["Reminder · Kim Døfler · 18 Dec 15:00 · Ask about the AI network", "Check-in · Kim Døfler · every 30 days"],
@@ -1175,7 +1315,7 @@ mod tests {
         assert_eq!(due, vec!["2026-12-18T15:00".to_string()]);
 
         for action in &reply.actions {
-            operator.undo(&conn, action.id).expect("undo");
+            undo(&mut conn.lock().unwrap(), action.id).expect("undo");
         }
         let mut c = conn.lock().unwrap();
         assert_eq!(reminders::table.count().get_result::<i64>(&mut *c).unwrap(), 0);
@@ -1212,7 +1352,7 @@ mod tests {
             ],
             truncated: vec!["sms"],
         };
-        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, c, "how are things with Mona?")).expect("reply");
+        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, c, None, "how are things with Mona?")).expect("reply");
 
         let results = script.tool_results();
         let stats = &results[0];
@@ -1232,17 +1372,65 @@ mod tests {
         let conn = database();
         let operator = Operator::default();
         let script = Script::new(vec![Err("OpenRouter didn't accept the API key.".into()), says("Hej!"), says("To.")]);
-        let failed = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), "hej"));
+        let failed = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), None, "hej"));
         assert_eq!(failed.unwrap_err(), "OpenRouter didn't accept the API key.");
-        assert!(operator.conversation.lock().unwrap().messages.is_empty());
+        assert!(conversations(&mut conn.lock().unwrap()).unwrap().is_empty());
 
-        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), "hej")).expect("reply");
-        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), "og igen")).expect("reply");
+        let first = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), None, "hej")).expect("reply");
+        let id = Some(first.conversation_id);
+        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, clock(), id, "og igen")).expect("reply");
         let sent = script.sent.lock().unwrap();
         let roles: Vec<&str> = sent[2]["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, vec!["system", "user", "assistant", "user"]);
         assert!(sent[2]["messages"][0]["content"].as_str().unwrap().contains("Monday 2026-12-14, 10:00"));
         assert_eq!(sent[2]["model"], DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn conversations_are_kept_apart_and_saved() {
+        let conn = database();
+        let operator = Operator::default();
+        let script = Script::new(vec![
+            calls(&[("set_checkin", json!({ "person_id": "kim", "days": 30 }))]),
+            says("Kim is on monthly."),
+            says("Three people."),
+            says("Yes."),
+        ]);
+        let later = |minutes: i64| Clock { now_ms: clock().now_ms + minutes * 60_000, ..clock() };
+        let one = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, later(0), None, "put Kim on monthly")).unwrap();
+        let two = block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, later(1), None, "how many people do I have?")).unwrap();
+        assert_ne!(one.conversation_id, two.conversation_id);
+        // The second conversation starts clean: the model isn't sent the first.
+        assert_eq!(script.sent.lock().unwrap()[2]["messages"].as_array().unwrap().len(), 2);
+
+        undo(&mut conn.lock().unwrap(), one.actions[0].id).expect("undo");
+        block_on(converse(&script, &operator, &conn, DEFAULT_MODEL, later(2), Some(one.conversation_id), "did that work?")).unwrap();
+        // Back in the first, the model sees it all again, with the undo noted.
+        let resumed: Vec<String> = script.sent.lock().unwrap()[3]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(resumed.len(), 7);
+        assert_eq!(resumed[5], "(The user undid this: Check-in · Kim Døfler · every 30 days.)");
+
+        let mut c = conn.lock().unwrap();
+        let list = conversations(&mut c).unwrap();
+        // The one last written in comes first.
+        assert_eq!(
+            list.iter().map(|l| l.title.as_str()).collect::<Vec<_>>(),
+            vec!["put Kim on monthly", "how many people do I have?"],
+        );
+        let read = conversation(&mut c, one.conversation_id).unwrap();
+        let lines: Vec<(&str, &str)> = read.entries.iter().map(|e| (e.who, e.text.as_str())).collect();
+        assert_eq!(
+            lines,
+            vec![("you", "put Kim on monthly"), ("operator", "Kim is on monthly."), ("you", "did that work?"), ("operator", "Yes.")],
+        );
+        assert_eq!(read.entries[1].actions.len(), 1);
+        assert!(read.entries[1].actions[0].undone);
+        assert_eq!(title_of(&"x".repeat(80)).chars().count(), 60);
     }
 
     #[test]

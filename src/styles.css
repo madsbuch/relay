@@ -1704,15 +1704,56 @@ select {
   color: var(--text-muted);
 }
 
-.operator-clear {
-  align-self: flex-start;
-  padding: 2px 4px;
+.operator-tools {
+  display: flex;
+  gap: 14px;
+}
+
+.operator-link {
+  padding: 2px 0;
   background: none;
   border: none;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.operator-link:disabled {
+  color: var(--text-muted);
+}
+
+.operator-conversation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.operator-conversation.current {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+}
+
+.operator-conversation-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.operator-conversation-when {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .operator-settings {

@@ -431,17 +431,39 @@ async function refreshOperatorSettings() {
 }
 refreshOperatorSettings();
 
-app.ports.operatorSend.subscribe(async (text) => {
+async function refreshOperatorConversations() {
+  try {
+    const list = await invoke("operator_conversations");
+    app.ports.onOperatorConversations.send(
+      list.map((c) => ({ id: c.id, title: c.title, at_local: localMs(c.updated_at) })),
+    );
+  } catch {
+    // Not available.
+  }
+}
+refreshOperatorConversations();
+
+app.ports.operatorSend.subscribe(async ({ text, conversationId }) => {
   try {
     const reply = await invoke("operator_send", {
+      conversationId,
       text,
       nowMs: Date.now(),
       offsetMinutes: -new Date().getTimezoneOffset(),
     });
     app.ports.onOperatorReply.send(reply);
+    refreshOperatorConversations();
     if (reply.actions.length > 0) callSnapshot("load_snapshot");
   } catch (err) {
     app.ports.onOperatorError.send(typeof err === "string" ? err : String(err));
+  }
+});
+
+app.ports.operatorOpen.subscribe(async (id) => {
+  try {
+    app.ports.onOperatorConversation.send(await invoke("operator_conversation", { id }));
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
 });
 
@@ -454,8 +476,6 @@ app.ports.operatorUndo.subscribe(async (id) => {
     app.ports.onError.send(typeof err === "string" ? err : String(err));
   }
 });
-
-app.ports.operatorReset.subscribe(() => callVoid("operator_reset"));
 
 app.ports.saveOperatorSettings.subscribe(async (settings) => {
   try {

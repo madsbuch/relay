@@ -774,13 +774,15 @@ async fn set_operator_settings(
     operator_settings_now(&mut conn)
 }
 
-/// One line to the operator. `now_ms` and `offset_minutes` are the phone's clock and its
-/// offset from UTC, so "yesterday" and "at 15" mean what they do where the user is.
+/// One line to the operator, in the conversation named or a new one. `now_ms` and
+/// `offset_minutes` are the phone's clock and its offset from UTC, so "yesterday" and
+/// "at 15" mean what they do where the user is.
 #[tauri::command]
 async fn operator_send(
     app: AppHandle,
     state: State<'_, AppState>,
     operator: State<'_, agent::Operator>,
+    conversation_id: Option<i32>,
     text: String,
     now_ms: i64,
     offset_minutes: i64,
@@ -797,22 +799,23 @@ async fn operator_send(
     let key = key.ok_or("The operator needs an OpenRouter API key. Add one in Settings.")?;
     let backend = OperatorBackend { app, openrouter: agent::OpenRouter::new(key)? };
     let clock = agent::Clock { now_ms, offset_minutes };
-    agent::converse(&backend, &operator, &state.conn, &model, clock, text).await
+    agent::converse(&backend, &operator, &state.conn, &model, clock, conversation_id, text).await
 }
 
 #[tauri::command]
-async fn operator_undo(
-    state: State<'_, AppState>,
-    operator: State<'_, agent::Operator>,
-    id: u32,
-) -> Result<(), String> {
-    operator.undo(&state.conn, id)
+async fn operator_undo(state: State<'_, AppState>, id: i32) -> Result<(), String> {
+    agent::undo(&mut *lock_db(&state)?, id)
+}
+
+/// The saved conversations with the operator, the one last written in first.
+#[tauri::command]
+async fn operator_conversations(state: State<'_, AppState>) -> Result<Vec<agent::ConversationSummary>, String> {
+    agent::conversations(&mut *lock_db(&state)?)
 }
 
 #[tauri::command]
-async fn operator_reset(operator: State<'_, agent::Operator>) -> Result<(), String> {
-    operator.reset();
-    Ok(())
+async fn operator_conversation(state: State<'_, AppState>, id: i32) -> Result<agent::ConversationDto, String> {
+    agent::conversation(&mut *lock_db(&state)?, id)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -884,7 +887,8 @@ pub fn run() {
             set_operator_settings,
             operator_send,
             operator_undo,
-            operator_reset,
+            operator_conversations,
+            operator_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Relay");

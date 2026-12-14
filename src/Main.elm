@@ -109,6 +109,15 @@ type alias OperatorAction =
     }
 
 
+{-| A saved conversation with the operator, in the list of them.
+-}
+type alias OperatorConversation =
+    { id : Int
+    , title : String
+    , atLocal : Int
+    }
+
+
 type alias Snapshot =
     { permissions : Permissions
     , people : List Person
@@ -317,6 +326,11 @@ type alias Model =
     , operatorDraft : String
     , operatorBusy : Bool
     , operatorLog : List OperatorEntry
+
+    -- The saved conversation on screen (none yet for a new one), and all of them.
+    , operatorConversation : Maybe Int
+    , operatorConversations : List OperatorConversation
+    , operatorShowHistory : Bool
     , operatorConfigured : Bool
     , operatorModel : String
     , operatorKeyDraft : String
@@ -386,6 +400,9 @@ init flags =
       , operatorDraft = ""
       , operatorBusy = False
       , operatorLog = []
+      , operatorConversation = Nothing
+      , operatorConversations = []
+      , operatorShowHistory = False
       , operatorConfigured = False
       , operatorModel = ""
       , operatorKeyDraft = ""
@@ -450,16 +467,39 @@ reminderDecoder =
         (Decode.field "completed" Decode.bool)
 
 
-operatorReplyDecoder : Decoder OperatorEntry
+operatorActionsDecoder : Decoder (List OperatorAction)
+operatorActionsDecoder =
+    Decode.field "actions"
+        (Decode.list
+            (Decode.map3 OperatorAction
+                (Decode.field "id" Decode.int)
+                (Decode.field "label" Decode.string)
+                (Decode.field "undone" Decode.bool)
+            )
+        )
+
+
+{-| The operator's answer, and the conversation it belongs to.
+-}
+operatorReplyDecoder : Decoder ( Int, OperatorEntry )
 operatorReplyDecoder =
-    Decode.map2 (OperatorEntry "operator")
-        (Decode.field "text" Decode.string)
-        (Decode.field "actions"
+    Decode.map2 Tuple.pair
+        (Decode.field "conversation_id" Decode.int)
+        (Decode.map2 (OperatorEntry "operator") (Decode.field "text" Decode.string) operatorActionsDecoder)
+
+
+{-| A saved conversation, opened: its id and its lines.
+-}
+operatorConversationDecoder : Decoder ( Int, List OperatorEntry )
+operatorConversationDecoder =
+    Decode.map2 Tuple.pair
+        (Decode.field "id" Decode.int)
+        (Decode.field "entries"
             (Decode.list
-                (Decode.map3 OperatorAction
-                    (Decode.field "id" Decode.int)
-                    (Decode.field "label" Decode.string)
-                    (Decode.field "undone" Decode.bool)
+                (Decode.map3 OperatorEntry
+                    (Decode.field "who" Decode.string)
+                    (Decode.field "text" Decode.string)
+                    operatorActionsDecoder
                 )
             )
         )
@@ -608,7 +648,11 @@ type Msg
     | ReceivedOperatorError String
     | UndoOperatorAction Int
     | ReceivedOperatorUndone Int
-    | ClearOperator
+    | NewOperatorConversation
+    | ToggleOperatorHistory
+    | OpenOperatorConversation Int
+    | ReceivedOperatorConversations Encode.Value
+    | ReceivedOperatorConversation Encode.Value
     | ReceivedOperatorSettings Encode.Value
     | SetOperatorKeyDraft String
     | SetOperatorModelDraft String
@@ -994,13 +1038,26 @@ update msg model =
                     , operatorBusy = True
                     , operatorLog = model.operatorLog ++ [ OperatorEntry "you" line [] ]
                   }
-                , Ports.operatorSend line
+                , Ports.operatorSend
+                    (Encode.object
+                        [ ( "text", Encode.string line )
+                        , ( "conversationId"
+                          , model.operatorConversation |> Maybe.map Encode.int |> Maybe.withDefault Encode.null
+                          )
+                        ]
+                    )
                 )
 
         ReceivedOperatorReply value ->
             case Decode.decodeValue operatorReplyDecoder value of
-                Ok entry ->
-                    ( { model | operatorBusy = False, operatorLog = model.operatorLog ++ [ entry ] }, Cmd.none )
+                Ok ( conversationId, entry ) ->
+                    ( { model
+                        | operatorBusy = False
+                        , operatorConversation = Just conversationId
+                        , operatorLog = model.operatorLog ++ [ entry ]
+                      }
+                    , Cmd.none
+                    )
 
                 Err err ->
                     ( { model
@@ -1031,8 +1088,52 @@ update msg model =
             , Cmd.none
             )
 
-        ClearOperator ->
-            ( { model | operatorLog = [], operatorDraft = "" }, Ports.operatorReset () )
+        NewOperatorConversation ->
+            if model.operatorBusy then
+                ( model, Cmd.none )
+
+            else
+                ( { model | operatorLog = [], operatorConversation = Nothing, operatorShowHistory = False }, Cmd.none )
+
+        ToggleOperatorHistory ->
+            ( { model | operatorShowHistory = not model.operatorShowHistory }, Cmd.none )
+
+        OpenOperatorConversation id ->
+            if model.operatorBusy then
+                ( model, Cmd.none )
+
+            else
+                ( { model | operatorShowHistory = False }, Ports.operatorOpen id )
+
+        ReceivedOperatorConversations value ->
+            case
+                Decode.decodeValue
+                    (Decode.list
+                        (Decode.map3 OperatorConversation
+                            (Decode.field "id" Decode.int)
+                            (Decode.field "title" Decode.string)
+                            (Decode.field "at_local" Decode.int)
+                        )
+                    )
+                    value
+            of
+                Ok list ->
+                    ( { model | operatorConversations = list }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        ReceivedOperatorConversation value ->
+            case Decode.decodeValue operatorConversationDecoder value of
+                Ok ( id, entries ) ->
+                    if model.operatorBusy then
+                        ( model, Cmd.none )
+
+                    else
+                        ( { model | operatorConversation = Just id, operatorLog = entries }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
 
         ReceivedOperatorSettings value ->
             case
@@ -1634,6 +1735,8 @@ subscriptions _ =
         , Ports.onOperatorError ReceivedOperatorError
         , Ports.onOperatorUndone ReceivedOperatorUndone
         , Ports.onOperatorSettings ReceivedOperatorSettings
+        , Ports.onOperatorConversations ReceivedOperatorConversations
+        , Ports.onOperatorConversation ReceivedOperatorConversation
         ]
 
 
@@ -1802,7 +1905,61 @@ viewOperator model =
 
     else
         div [ class "operator" ]
-            [ if List.isEmpty model.operatorLog then
+            [ if List.isEmpty model.operatorConversations && List.isEmpty model.operatorLog then
+                text ""
+
+              else
+                div [ class "section-header" ]
+                    [ span [ class "section-label" ] [ text "Operator" ]
+                    , div [ class "operator-tools" ]
+                        [ if List.isEmpty model.operatorConversations then
+                            text ""
+
+                          else
+                            button [ type_ "button", class "operator-link", onClick ToggleOperatorHistory ]
+                                [ text
+                                    (if model.operatorShowHistory then
+                                        "Hide conversations"
+
+                                     else
+                                        "Conversations · " ++ String.fromInt (List.length model.operatorConversations)
+                                    )
+                                ]
+                        , if List.isEmpty model.operatorLog then
+                            text ""
+
+                          else
+                            button
+                                [ type_ "button"
+                                , class "operator-link"
+                                , onClick NewOperatorConversation
+                                , disabled model.operatorBusy
+                                ]
+                                [ text "New" ]
+                        ]
+                    ]
+            , if model.operatorShowHistory then
+                div [ class "card-list" ]
+                    (List.map
+                        (\c ->
+                            button
+                                [ type_ "button"
+                                , classList
+                                    [ ( "operator-conversation", True )
+                                    , ( "current", model.operatorConversation == Just c.id )
+                                    ]
+                                , onClick (OpenOperatorConversation c.id)
+                                ]
+                                [ span [ class "operator-conversation-title" ] [ text c.title ]
+                                , span [ class "operator-conversation-when mono" ] [ text (dayLabel model.nowLocal c.atLocal) ]
+                                ]
+                        )
+                        model.operatorConversations
+                    )
+
+              else
+                text ""
+            , if List.isEmpty model.operatorLog then
                 text ""
 
               else
@@ -1812,7 +1969,7 @@ viewOperator model =
                                 div [ class "operator-entry operator" ] [ p [ class "operator-text waiting" ] [ text "…" ] ]
 
                              else
-                                button [ type_ "button", class "operator-clear", onClick ClearOperator ] [ text "Clear" ]
+                                text ""
                            ]
                     )
             , Html.form [ class "inline-form", onSubmit SubmitOperator ]

@@ -67,6 +67,10 @@ A line at the top of Monitor where you write what happened or what you want to k
 
 What the operator changed is listed under its answer, each with an **Undo**.
 
+Conversations are saved in Relay's database. **New** starts a fresh one, and
+**Conversations** lists them all, the one last written in first; open one to read it or
+to carry on where it left off. Undo works in old conversations too.
+
 It asks a model through [OpenRouter](https://openrouter.ai) with your own API key: add it
 under Settings → Operator, where the model can be changed too (default
 `anthropic/claude-opus-5.5`). The key is kept in Relay's database on the phone. What you

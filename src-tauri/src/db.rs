@@ -592,7 +592,7 @@ pub fn remove_tag(conn: &mut SqliteConnection, lookup_key: &str, tag_name: &str)
 }
 
 /// What logging a touchpoint did, so it can be taken back (see `undo_touchpoint`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoggedTouch {
     pub id: i32,
     pub at: i64,

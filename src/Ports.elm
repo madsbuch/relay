@@ -52,7 +52,9 @@ port module Ports exposing
     , toggleReminder
     , operatorSend
     , operatorUndo
-    , operatorReset
+    , operatorOpen
+    , onOperatorConversations
+    , onOperatorConversation
     , saveOperatorSettings
     , onOperatorReply
     , onOperatorError
@@ -244,10 +246,11 @@ port openAppInfo : () -> Cmd msg
 port openSignalChat : String -> Cmd msg
 
 
-{-| A line to the operator. The answer comes on `onOperatorReply` (`{ text, actions }`,
+{-| A line to the operator: `{ text, conversationId }`, with a null id for a new
+conversation. The answer comes on `onOperatorReply` (`{ conversation_id, text, actions }`,
 each action `{ id, label, undone }`), or as a message on `onOperatorError`.
 -}
-port operatorSend : String -> Cmd msg
+port operatorSend : Encode.Value -> Cmd msg
 
 
 port onOperatorReply : (Encode.Value -> msg) -> Sub msg
@@ -264,9 +267,18 @@ port operatorUndo : Int -> Cmd msg
 port onOperatorUndone : (Int -> msg) -> Sub msg
 
 
-{-| Starts the conversation with the operator over.
+{-| Opens a saved conversation; it comes on `onOperatorConversation` as
+`{ id, title, entries }`, each entry `{ who, text, actions }`.
 -}
-port operatorReset : () -> Cmd msg
+port operatorOpen : Int -> Cmd msg
+
+
+port onOperatorConversation : (Encode.Value -> msg) -> Sub msg
+
+
+{-| All saved conversations, the one last written in first: `[{ id, title, at_local }]`.
+-}
+port onOperatorConversations : (Encode.Value -> msg) -> Sub msg
 
 
 {-| Stores `{ key?, model? }`; the new state comes on `onOperatorSettings`.

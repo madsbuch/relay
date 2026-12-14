@@ -98,6 +98,36 @@ diesel::table! {
 }
 
 diesel::table! {
+    operator_actions (id) {
+        id -> Integer,
+        conversation_id -> Integer,
+        message_id -> Integer,
+        label -> Text,
+        undo -> Text,
+        undone -> Integer,
+    }
+}
+
+diesel::table! {
+    operator_conversations (id) {
+        id -> Integer,
+        title -> Text,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    operator_messages (id) {
+        id -> Integer,
+        conversation_id -> Integer,
+        kind -> Text,
+        payload -> Text,
+        at -> BigInt,
+    }
+}
+
+diesel::table! {
     settings (key) {
         key -> Text,
         value -> Text,
@@ -182,6 +212,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     contact_handles,
     contacts,
     messages,
+    operator_actions,
+    operator_conversations,
+    operator_messages,
     people,
     person_tags,
     reminders,
