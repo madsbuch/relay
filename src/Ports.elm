@@ -50,6 +50,16 @@ port module Ports exposing
     , setTheme
     , syncAndLoad
     , toggleReminder
+    , operatorSend
+    , operatorUndo
+    , operatorOpen
+    , onOperatorConversations
+    , onOperatorConversation
+    , saveOperatorSettings
+    , onOperatorReply
+    , onOperatorError
+    , onOperatorUndone
+    , onOperatorSettings
     , updateReminder
     )
 
@@ -240,3 +250,48 @@ port openAppInfo : () -> Cmd msg
 {-| Opens a Signal chat (by thread key) in Signal's own app.
 -}
 port openSignalChat : String -> Cmd msg
+
+
+{-| A line to the operator: `{ text, conversationId }`, with a null id for a new
+conversation. The answer comes on `onOperatorReply` (`{ conversation_id, text, actions }`,
+each action `{ id, label, undone }`), or as a message on `onOperatorError`.
+-}
+port operatorSend : Encode.Value -> Cmd msg
+
+
+port onOperatorReply : (Encode.Value -> msg) -> Sub msg
+
+
+port onOperatorError : (String -> msg) -> Sub msg
+
+
+{-| Takes back one thing the operator did, by its action id; echoed on `onOperatorUndone`.
+-}
+port operatorUndo : Int -> Cmd msg
+
+
+port onOperatorUndone : (Int -> msg) -> Sub msg
+
+
+{-| Opens a saved conversation; it comes on `onOperatorConversation` as
+`{ id, title, entries }`, each entry `{ who, text, actions }`.
+-}
+port operatorOpen : Int -> Cmd msg
+
+
+port onOperatorConversation : (Encode.Value -> msg) -> Sub msg
+
+
+{-| All saved conversations, the one last written in first: `[{ id, title, at_local }]`.
+-}
+port onOperatorConversations : (Encode.Value -> msg) -> Sub msg
+
+
+{-| Stores `{ key?, model? }`; the new state comes on `onOperatorSettings`.
+-}
+port saveOperatorSettings : Encode.Value -> Cmd msg
+
+
+{-| `{ configured, model }`: whether an API key is stored, and the model asked.
+-}
+port onOperatorSettings : (Encode.Value -> msg) -> Sub msg
