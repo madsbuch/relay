@@ -98,6 +98,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    settings (key) {
+        key -> Text,
+        value -> Text,
+    }
+}
+
+diesel::table! {
     signal_contacts (uuid) {
         uuid -> Text,
         name -> Text,
@@ -178,6 +185,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     people,
     person_tags,
     reminders,
+    settings,
     signal_contacts,
     signal_discovery,
     signal_groups,

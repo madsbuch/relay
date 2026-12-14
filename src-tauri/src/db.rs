@@ -14,7 +14,7 @@ use crate::models::{
     ReminderRow, TagRow, TimelineEventDto, TouchpointRow,
 };
 use crate::schema::{
-    cadence_presets, people, person_tags, reminders, sms_read_marks, tags, touchpoints,
+    cadence_presets, people, person_tags, reminders, settings, sms_read_marks, tags, touchpoints,
 };
 
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
@@ -26,7 +26,7 @@ pub const MAX_CADENCE_DAYS: i32 = 3650;
 
 pub type DbResult<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     format!("Database: {e}")
 }
 
@@ -591,7 +591,16 @@ pub fn remove_tag(conn: &mut SqliteConnection, lookup_key: &str, tag_name: &str)
     Ok(())
 }
 
-pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -> DbResult<()> {
+/// What logging a touchpoint did, so it can be taken back (see `undo_touchpoint`).
+#[derive(Debug, Clone)]
+pub struct LoggedTouch {
+    pub id: i32,
+    pub at: i64,
+    /// The person's latest touch before this one, when this one replaced it.
+    pub replaced: Option<(Option<i64>, Option<String>)>,
+}
+
+pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -> DbResult<LoggedTouch> {
     let body = input.body.trim();
     if body.is_empty() {
         return Err("Touchpoint note cannot be empty.".into());
@@ -605,17 +614,22 @@ pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -
     let at = input.at.map_or(now, |at| at.min(now));
 
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
-        diesel::insert_into(touchpoints::table)
+        let before = people::table
+            .find(&input.lookup_key)
+            .select((people::last_touch_at, people::last_touch_channel))
+            .first::<(Option<i64>, Option<String>)>(tx)?;
+        let id = diesel::insert_into(touchpoints::table)
             .values(NewTouchpointRow {
                 lookup_key: &input.lookup_key,
                 kind,
                 body,
                 at,
             })
-            .execute(tx)?;
+            .returning(touchpoints::id)
+            .get_result::<i32>(tx)?;
 
         // Logged after the fact: it's the latest touch only if nothing came since.
-        diesel::update(
+        let moved = diesel::update(
             people::table
                 .find(&input.lookup_key)
                 .filter(people::last_touch_at.is_null().or(people::last_touch_at.lt(at))),
@@ -625,13 +639,57 @@ pub fn log_touchpoint(conn: &mut SqliteConnection, input: &LogTouchpointInput) -
             people::last_touch_channel.eq(Some(kind)),
         ))
         .execute(tx)?;
+        Ok(LoggedTouch { id, at, replaced: (moved > 0).then_some(before) })
+    })
+    .map_err(|e| match e {
+        diesel::result::Error::NotFound => "That person isn't in Relay.".to_string(),
+        other => err(other),
+    })
+}
+
+/// Takes a logged touchpoint back: removes it, and puts the person's latest touch back
+/// to what it was if this touchpoint is still the latest.
+pub fn undo_touchpoint(conn: &mut SqliteConnection, lookup_key: &str, logged: &LoggedTouch) -> DbResult<()> {
+    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+        diesel::delete(touchpoints::table.find(logged.id)).execute(tx)?;
+        if let Some((at, channel)) = &logged.replaced {
+            diesel::update(people::table.find(lookup_key).filter(people::last_touch_at.eq(logged.at)))
+                .set((people::last_touch_at.eq(at), people::last_touch_channel.eq(channel)))
+                .execute(tx)?;
+        }
         Ok(())
     })
-    .map_err(err)?;
+    .map_err(err)
+}
+
+pub fn delete_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
+    diesel::delete(reminders::table.find(id)).execute(conn).map_err(err)?;
     Ok(())
 }
 
-pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput) -> DbResult<()> {
+pub fn get_setting(conn: &mut SqliteConnection, key: &str) -> DbResult<Option<String>> {
+    settings::table
+        .find(key)
+        .select(settings::value)
+        .first::<String>(conn)
+        .optional()
+        .map_err(err)
+}
+
+/// Stores a setting; an empty value removes it.
+pub fn set_setting(conn: &mut SqliteConnection, key: &str, value: &str) -> DbResult<()> {
+    if value.is_empty() {
+        diesel::delete(settings::table.find(key)).execute(conn).map_err(err)?;
+    } else {
+        diesel::replace_into(settings::table)
+            .values((settings::key.eq(key), settings::value.eq(value)))
+            .execute(conn)
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput) -> DbResult<i32> {
     let title = input.title.trim();
     if title.is_empty() {
         return Err("Reminder text cannot be empty.".into());
@@ -652,7 +710,7 @@ pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput)
         return Err("That person isn't in Relay.".into());
     }
     let due_at = input.due_at.trim();
-    if !is_iso_date(due_at) {
+    if !is_due_at(due_at) {
         return Err("A reminder needs a due date.".into());
     }
     diesel::insert_into(reminders::table)
@@ -661,9 +719,23 @@ pub fn create_reminder(conn: &mut SqliteConnection, input: &CreateReminderInput)
             title,
             due_at,
         })
-        .execute(conn)
-        .map_err(err)?;
-    Ok(())
+        .returning(reminders::id)
+        .get_result::<i32>(conn)
+        .map_err(err)
+}
+
+/// When a reminder falls due: a day (`YYYY-MM-DD`), or a time on a day (`YYYY-MM-DDTHH:MM`).
+pub fn is_due_at(s: &str) -> bool {
+    match s.split_once('T') {
+        None => is_iso_date(s),
+        Some((date, time)) => {
+            let clock = match time.split_once(':') {
+                Some((h, m)) if h.len() == 2 && m.len() == 2 => h.parse::<u32>().ok().zip(m.parse::<u32>().ok()),
+                _ => None,
+            };
+            is_iso_date(date) && clock.is_some_and(|(h, m)| h < 24 && m < 60)
+        }
+    }
 }
 
 /// A calendar date as `YYYY-MM-DD` (what a date input gives).

@@ -111,9 +111,10 @@ function syncAgenda(snap) {
     items.push({ kind: "checkin", title: `Check in with ${person.display_name}`, dueAt });
   }
   for (const reminder of snap.reminders) {
-    const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(reminder.due_at || "");
+    // A day, or a time on a day: the start of the day, or that moment.
+    const date = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(reminder.due_at || "");
     if (reminder.completed || !date) continue;
-    const dueAt = new Date(+date[1], +date[2] - 1, +date[3]).getTime();
+    const dueAt = new Date(+date[1], +date[2] - 1, +date[3], +(date[4] || 0), +(date[5] || 0)).getTime();
     const title = reminder.person_name ? `${reminder.person_name}: ${reminder.title}` : reminder.title;
     items.push({ kind: "reminder", title, dueAt });
   }
@@ -418,6 +419,51 @@ async function checkLaunchRequest() {
 window.addEventListener("relay:launch", checkLaunchRequest);
 checkLaunchRequest();
 
+
+// The operator: lines go to the model (through Rust, which runs its tools); what it
+// changed shows up by reloading the snapshot.
+async function refreshOperatorSettings() {
+  try {
+    app.ports.onOperatorSettings.send(await invoke("operator_settings"));
+  } catch {
+    // Not available.
+  }
+}
+refreshOperatorSettings();
+
+app.ports.operatorSend.subscribe(async (text) => {
+  try {
+    const reply = await invoke("operator_send", {
+      text,
+      nowMs: Date.now(),
+      offsetMinutes: -new Date().getTimezoneOffset(),
+    });
+    app.ports.onOperatorReply.send(reply);
+    if (reply.actions.length > 0) callSnapshot("load_snapshot");
+  } catch (err) {
+    app.ports.onOperatorError.send(typeof err === "string" ? err : String(err));
+  }
+});
+
+app.ports.operatorUndo.subscribe(async (id) => {
+  try {
+    await invoke("operator_undo", { id });
+    app.ports.onOperatorUndone.send(id);
+    callSnapshot("load_snapshot");
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
+});
+
+app.ports.operatorReset.subscribe(() => callVoid("operator_reset"));
+
+app.ports.saveOperatorSettings.subscribe(async (settings) => {
+  try {
+    app.ports.onOperatorSettings.send(await invoke("set_operator_settings", settings));
+  } catch (err) {
+    app.ports.onError.send(typeof err === "string" ? err : String(err));
+  }
+});
 
 app.ports.setCheckin.subscribe(({ lookupKey, days }) => {
   callSnapshot("set_checkin", { lookupKey, days });

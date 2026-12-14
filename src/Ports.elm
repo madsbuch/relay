@@ -50,6 +50,14 @@ port module Ports exposing
     , setTheme
     , syncAndLoad
     , toggleReminder
+    , operatorSend
+    , operatorUndo
+    , operatorReset
+    , saveOperatorSettings
+    , onOperatorReply
+    , onOperatorError
+    , onOperatorUndone
+    , onOperatorSettings
     )
 
 import Json.Encode as Encode
@@ -234,3 +242,38 @@ port openAppInfo : () -> Cmd msg
 {-| Opens a Signal chat (by thread key) in Signal's own app.
 -}
 port openSignalChat : String -> Cmd msg
+
+
+{-| A line to the operator. The answer comes on `onOperatorReply` (`{ text, actions }`,
+each action `{ id, label, undone }`), or as a message on `onOperatorError`.
+-}
+port operatorSend : String -> Cmd msg
+
+
+port onOperatorReply : (Encode.Value -> msg) -> Sub msg
+
+
+port onOperatorError : (String -> msg) -> Sub msg
+
+
+{-| Takes back one thing the operator did, by its action id; echoed on `onOperatorUndone`.
+-}
+port operatorUndo : Int -> Cmd msg
+
+
+port onOperatorUndone : (Int -> msg) -> Sub msg
+
+
+{-| Starts the conversation with the operator over.
+-}
+port operatorReset : () -> Cmd msg
+
+
+{-| Stores `{ key?, model? }`; the new state comes on `onOperatorSettings`.
+-}
+port saveOperatorSettings : Encode.Value -> Cmd msg
+
+
+{-| `{ configured, model }`: whether an API key is stored, and the model asked.
+-}
+port onOperatorSettings : (Encode.Value -> msg) -> Sub msg
