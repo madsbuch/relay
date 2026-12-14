@@ -1608,8 +1608,45 @@ select {
   border-color: rgba(58, 118, 240, 0.35);
 }
 
-.action-grid.action-grid-5 {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+.action-tile.active {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+}
+
+.whatsapp-icon {
+  color: #25d366;
+}
+
+.messenger-icon {
+  color: #a259ff;
+}
+
+/* Behind the "…" tile: the ways to reach someone that don't work, and why. */
+.unavailable-list {
+  margin-top: 8px;
+  padding: 4px 14px;
+}
+
+.unavailable-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.unavailable-row + .unavailable-row {
+  border-top: 1px solid var(--border);
+}
+
+.unavailable-row .action-tile-icon {
+  width: 20px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.unavailable-row .person-info {
+  flex: 1;
+  min-width: 0;
 }
 
 /* The WhatsApp pairing code: read across, then typed into WhatsApp. */

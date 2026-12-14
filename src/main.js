@@ -293,8 +293,8 @@ app.ports.openDefaultAppsSettings.subscribe(() => {
   callVoid("open_default_apps_settings");
 });
 
-app.ports.openChat.subscribe(({ channel, threadKey }) => {
-  invoke("open_chat", { channel, threadKey }).catch((err) => app.ports.onError.send(errorText(err)));
+app.ports.openChat.subscribe(({ channel, threadKey, phone }) => {
+  invoke("open_chat", { channel, threadKey, phone: phone || null }).catch((err) => app.ports.onError.send(errorText(err)));
 });
 
 // Signal chats are read and answered in Signal's own app.

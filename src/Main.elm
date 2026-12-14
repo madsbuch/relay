@@ -347,6 +347,8 @@ type alias Model =
     , timelineLoading : Bool
     , newTag : String
     , showLogForm : Bool
+      -- The person page's "…": the ways to reach them that don't work, and why.
+    , showUnavailable : Bool
     , logBody : String
       -- When it happened: `YYYY-MM-DD` and `HH:MM` drafts, "" for now.
     , logDate : String
@@ -426,6 +428,7 @@ init flags =
       , timelineLoading = False
       , newTag = ""
       , showLogForm = False
+      , showUnavailable = False
       , logBody = ""
       , logDate = ""
       , logTime = ""
@@ -742,6 +745,8 @@ type Msg
     | StartThreadWith ThreadTarget
     | OpenSignalChat String
     | OpenChat String String
+    | OpenChatWithNumber String String
+    | ToggleUnavailable
     | OpenChatAccess
     | OpenAppInfo
     | ToggleChannelMenu
@@ -1642,6 +1647,20 @@ update msg model =
         OpenChat channel key ->
             ( model, Ports.openChat (Encode.object [ ( "channel", Encode.string channel ), ( "threadKey", Encode.string key ) ]) )
 
+        OpenChatWithNumber channel phone ->
+            ( model
+            , Ports.openChat
+                (Encode.object
+                    [ ( "channel", Encode.string channel )
+                    , ( "threadKey", Encode.string "" )
+                    , ( "phone", Encode.string phone )
+                    ]
+                )
+            )
+
+        ToggleUnavailable ->
+            ( { model | showUnavailable = not model.showUnavailable }, Cmd.none )
+
         OpenChatAccess ->
             ( model, Ports.openChatAccess () )
 
@@ -1845,6 +1864,7 @@ showPerson key model =
         , timeline = []
         , timelineLoading = True
         , showLogForm = False
+        , showUnavailable = False
         , logBody = ""
         , logDate = ""
         , logTime = ""
@@ -2184,7 +2204,7 @@ viewMonitor model =
             model.snapshot.people
                 |> List.filter (\p -> p.lastTouchAt /= Nothing)
                 |> List.sortBy (\p -> -(Maybe.withDefault 0 p.lastTouchAt))
-                |> List.take 6
+                |> List.take 20
     in
     div [ class "section" ]
         [ viewOperator model
@@ -2257,19 +2277,6 @@ viewMonitor model =
 
               else
                 div [ class "card-list" ] (List.map (viewPersonRow model) recentPeople)
-            ]
-        , div [ class "section" ]
-            [ div [ class "section-header" ]
-                [ span [ class "section-label" ] [ text "Channels" ]
-                ]
-            , div [ class "card" ]
-                [ div [ class "chip-row" ]
-                    [ channelPill "Contacts" perms.contacts
-                    , channelPill "SMS" perms.sms
-                    , channelPill "Call Log" perms.calls
-                    , channelPill "Signal" (model.signal.state == "linked")
-                    ]
-                ]
             ]
         ]
 
@@ -2425,12 +2432,6 @@ tabScrollKey tab =
 viewPersonPage : Model -> Person -> Html Msg
 viewPersonPage model person =
     let
-        primaryPhone =
-            List.head person.phones
-
-        primaryEmail =
-            List.head person.emails
-
         personReminders =
             model.snapshot.reminders
                 |> List.filter (\r -> r.lookupKey == Just person.lookupKey)
@@ -2485,45 +2486,7 @@ viewPersonPage model person =
                         ]
                     ]
                 ]
-            , div [ class "action-grid action-grid-5" ]
-                [ button
-                    [ class "action-tile"
-                    , disabled (primaryPhone == Nothing)
-                    , onClick (OpenSmsThread person.lookupKey)
-                    ]
-                    [ span [ class "action-tile-icon" ] [ text "💬" ]
-                    , span [] [ text "Text" ]
-                    ]
-                , button
-                    [ class "action-tile"
-                    , disabled (primaryPhone == Nothing)
-                    , onClick (OpenNativeDialer (Maybe.withDefault "" primaryPhone))
-                    ]
-                    [ span [ class "action-tile-icon" ] [ text "☎" ]
-                    , span [] [ text "Call" ]
-                    ]
-                , button
-                    [ class "action-tile"
-                    , disabled (primaryEmail == Nothing)
-                    , onClick (OpenNativeEmail (Maybe.withDefault "" primaryEmail))
-                    ]
-                    [ span [ class "action-tile-icon" ] [ text "✉" ]
-                    , span [] [ text "Email" ]
-                    ]
-                , -- Like Email: always there, greyed out when Relay knows no Signal chat with them.
-                  button
-                    [ class "action-tile"
-                    , disabled (person.signalThread == Nothing)
-                    , onClick (OpenSignalChat (Maybe.withDefault "" person.signalThread))
-                    ]
-                    [ span [ class "action-tile-icon signal-icon" ] [ text "◉" ]
-                    , span [] [ text "Signal" ]
-                    ]
-                , button [ class "action-tile", onClick ToggleLogForm ]
-                    [ span [ class "action-tile-icon" ] [ text "+" ]
-                    , span [] [ text "Log" ]
-                    ]
-                ]
+            , viewActions model person
             , if model.showLogForm then
                 Html.form [ class "card section", onSubmit (SubmitLog person.lookupKey) ]
                     [ div [ class "section-header" ]
@@ -3877,6 +3840,228 @@ monthShort month =
 
         Time.Dec ->
             "Dec"
+
+
+-- REACHING A PERSON
+
+
+{-| One way to reach someone from their page: what it does, or why it can't.
+-}
+type alias Action =
+    { label : String
+    , icon : String
+    , iconClass : String
+    , result : Result Unavailable Msg
+    }
+
+
+{-| Why an action doesn't work, and a way to fix it where Relay has one.
+-}
+type alias Unavailable =
+    { reason : String
+    , fix : Maybe ( String, Msg )
+    }
+
+
+cannot : String -> Result Unavailable Msg
+cannot reason =
+    Err { reason = reason, fix = Nothing }
+
+
+personActions : Model -> Person -> List Action
+personActions model person =
+    let
+        perms =
+            model.snapshot.permissions
+
+        withPhone noPhone toMsg =
+            case List.head person.phones of
+                Just phone ->
+                    Ok (toMsg phone)
+
+                Nothing ->
+                    cannot noPhone
+
+        -- Their chat in this app, as Relay knows it (by number, else by exact name).
+        chatWith channel =
+            model.conversations
+                |> List.filter
+                    (\c ->
+                        c.channel
+                            == channel
+                            && (chatPerson model c |> Maybe.map .lookupKey)
+                            == Just person.lookupKey
+                    )
+                |> List.head
+
+        whatsapp =
+            case chatWith "whatsapp" of
+                Just convo ->
+                    Ok (OpenConversation convo)
+
+                Nothing ->
+                    if not perms.whatsapp then
+                        cannot "WhatsApp isn't installed on this phone."
+
+                    else
+                        withPhone "No phone number for them in Contacts, so WhatsApp can't find them." (OpenChatWithNumber "whatsapp")
+
+        messenger =
+            case chatWith "messenger" of
+                Just convo ->
+                    Ok (OpenConversation convo)
+
+                Nothing ->
+                    if not perms.messenger then
+                        cannot "Messenger isn't installed on this phone."
+
+                    else if not perms.chats then
+                        Err
+                            { reason = "Relay finds Messenger chats in Messenger's notifications, and isn't allowed to read them."
+                            , fix = Just ( "Allow", OpenChatAccess )
+                            }
+
+                    else
+                        cannot "No Messenger chat with them yet. Relay learns Messenger chats from their notifications, so one appears once they write to you (under their name as in Contacts)."
+
+        signal =
+            case person.signalThread of
+                Just key ->
+                    Ok (OpenSignalChat key)
+
+                Nothing ->
+                    if model.signal.state /= "linked" then
+                        Err { reason = "Signal isn't linked to Relay.", fix = Just ( "Set up", OpenSignalSettings ) }
+
+                    else if List.isEmpty person.phones then
+                        cannot "No phone number for them in Contacts to look up on Signal."
+
+                    else
+                        cannot "Not on Signal, as far as Relay can tell."
+
+        email =
+            case List.head person.emails of
+                Just address ->
+                    Ok (OpenNativeEmail address)
+
+                Nothing ->
+                    cannot "No email address for them in Contacts."
+
+        noNumber =
+            "No phone number for them in Contacts."
+    in
+    [ { label = "Text", icon = "💬", iconClass = "", result = withPhone noNumber (\_ -> OpenSmsThread person.lookupKey) }
+    , { label = "Call", icon = "☎", iconClass = "", result = withPhone noNumber OpenNativeDialer }
+    , { label = "WhatsApp", icon = "✆", iconClass = "whatsapp-icon", result = whatsapp }
+    , { label = "Signal", icon = "◉", iconClass = "signal-icon", result = signal }
+    , { label = "Messenger", icon = "ϟ", iconClass = "messenger-icon", result = messenger }
+    , { label = "Email", icon = "✉", iconClass = "", result = email }
+    ]
+
+
+{-| The ways to reach them that work, then Log, then "…" for the rest and why.
+-}
+viewActions : Model -> Person -> Html Msg
+viewActions model person =
+    let
+        actions =
+            personActions model person
+
+        tile label icon iconClass msg =
+            button [ class "action-tile", onClick msg ]
+                [ span [ class ("action-tile-icon " ++ iconClass) ] [ text icon ]
+                , span [] [ text label ]
+                ]
+
+        ready =
+            List.filterMap
+                (\a ->
+                    case a.result of
+                        Ok msg ->
+                            Just (tile a.label a.icon a.iconClass msg)
+
+                        Err _ ->
+                            Nothing
+                )
+                actions
+
+        unavailable =
+            List.filterMap
+                (\a ->
+                    case a.result of
+                        Ok _ ->
+                            Nothing
+
+                        Err why ->
+                            Just ( a, why )
+                )
+                actions
+
+        more =
+            if List.isEmpty unavailable then
+                []
+
+            else
+                [ button
+                    [ class
+                        (if model.showUnavailable then
+                            "action-tile active"
+
+                         else
+                            "action-tile"
+                        )
+                    , onClick ToggleUnavailable
+                    , title "Why the others don't work"
+                    ]
+                    [ span [ class "action-tile-icon" ] [ text "…" ]
+                    , span [] [ text "More" ]
+                    ]
+                ]
+
+        tiles =
+            ready ++ (tile "Log" "+" "" ToggleLogForm :: more)
+
+        -- One row up to five; beyond that, two even rows.
+        count =
+            List.length tiles
+
+        columns =
+            if count <= 5 then
+                count
+
+            else
+                (count + 1) // 2
+    in
+    div [ class "section" ]
+        [ div
+            [ class "action-grid"
+            , style "grid-template-columns" ("repeat(" ++ String.fromInt columns ++ ", minmax(0, 1fr))")
+            ]
+            tiles
+        , if model.showUnavailable && not (List.isEmpty unavailable) then
+            div [ class "card unavailable-list" ] (List.map viewUnavailable unavailable)
+
+          else
+            text ""
+        ]
+
+
+viewUnavailable : ( Action, Unavailable ) -> Html Msg
+viewUnavailable ( action, why ) =
+    div [ class "unavailable-row" ]
+        [ span [ class ("action-tile-icon " ++ action.iconClass) ] [ text action.icon ]
+        , div [ class "person-info" ]
+            [ div [ class "person-name" ] [ text action.label ]
+            , p [ class "person-sub wrap" ] [ text why.reason ]
+            ]
+        , case why.fix of
+            Just ( fixLabel, fixMsg ) ->
+                button [ class "btn-secondary btn-small", onClick fixMsg ] [ text fixLabel ]
+
+            Nothing ->
+                text ""
+        ]
+
 
 
 -- WAITING ON YOU
@@ -5436,27 +5621,6 @@ viewPermRow titleText desc granted kind =
 
 
 -- HELPERS
-
-
-channelPill : String -> Bool -> Html Msg
-channelPill labelText connected =
-    span
-        [ class
-            (if connected then
-                "pill pill-ok"
-
-             else
-                "pill"
-            )
-        ]
-        [ text
-            (if connected then
-                "● " ++ labelText
-
-             else
-                "○ " ++ labelText
-            )
-        ]
 
 
 filterChip : String -> Bool -> Msg -> Html Msg

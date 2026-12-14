@@ -539,12 +539,22 @@ async fn open_chat(
     state: State<'_, AppState>,
     channel: String,
     thread_key: String,
+    phone: Option<String>,
 ) -> Result<(), String> {
+    // A number given (a person's, from their page) opens the chat with that number.
     // A chat from the WhatsApp log opens by its number (Android has no notification of it).
-    let phone = if channel == "whatsapp" && whatsapp_logged(&app, &state) {
+    let phone = if let Some(phone) = phone.filter(|p| !p.trim().is_empty()) {
+        phone
+    } else if channel == "whatsapp" && whatsapp_logged(&app, &state) {
         let mut conn = lock_db(&state)?;
         whatsapp_index::mark_chat_read(&mut conn, &thread_key)?;
-        whatsapp_index::phone_for_chat(&mut conn, &thread_key)?
+        // WhatsApp's numbers are international; the + keeps them from being read as local.
+        let number = whatsapp_index::phone_for_chat(&mut conn, &thread_key)?;
+        if number.is_empty() || number.starts_with('+') {
+            number
+        } else {
+            format!("+{number}")
+        }
     } else {
         String::new()
     };

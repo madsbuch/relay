@@ -265,7 +265,8 @@ port onClock : (Int -> msg) -> Sub msg
 port setConversationCategory : { key : String, category : String } -> Cmd msg
 
 
-{-| Opens a WhatsApp or Messenger chat in its app: { channel, threadKey }.
+{-| Opens a WhatsApp or Messenger chat in its app: { channel, threadKey }, or with a
+number: { channel, threadKey = "", phone }.
 -}
 port openChat : Encode.Value -> Cmd msg
 

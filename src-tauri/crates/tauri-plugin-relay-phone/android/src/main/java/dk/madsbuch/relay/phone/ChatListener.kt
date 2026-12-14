@@ -10,10 +10,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -112,6 +115,19 @@ class ChatListener : NotificationListenerService() {
         fun canReply(app: String, key: String): Boolean = live["$app:$key"]?.reply != null
 
         /**
+         * [phone] as wa.me wants it: country code and number, digits only. A number saved
+         * the local way ("60 17 84 10") gets the SIM's country code.
+         */
+        private fun internationalDigits(context: Context, phone: String): String {
+            val telephony = context.getSystemService(TelephonyManager::class.java)
+            val country = listOf(telephony?.simCountryIso, telephony?.networkCountryIso, Locale.getDefault().country)
+                .firstOrNull { !it.isNullOrBlank() }
+                ?.uppercase(Locale.ROOT)
+            val e164 = country?.let { PhoneNumberUtils.formatNumberToE164(phone, it) }
+            return (e164 ?: phone).filter { it.isDigit() }
+        }
+
+        /**
          * Opens the chat in its app: the notification's own tap action, a wa.me link (to
          * [phone], else the number Relay saw for the chat), or the app.
          */
@@ -125,7 +141,9 @@ class ChatListener : NotificationListenerService() {
             }
             val store = ChatStore.get(context)
             val pkg = store.packageOf(app, key) ?: installedPackage(context, app)
-            val digits = phone.ifBlank { store.phoneOf(app, key) }.filter { it.isDigit() }
+            val digits =
+                if (phone.isNotBlank()) internationalDigits(context, phone)
+                else store.phoneOf(app, key).filter { it.isDigit() }
             if (app == "whatsapp" && digits.isNotEmpty()) {
                 val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
                     .setPackage(pkg)
