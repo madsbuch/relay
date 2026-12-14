@@ -255,6 +255,25 @@ signalOff =
     { state = "off", linkUrl = Nothing, linkQr = Nothing, phone = Nothing, connected = False, synced = False, error = Nothing }
 
 
+{-| WhatsApp, linked as a device of the user's phone (read-only). See Rust
+`whatsapp::WhatsAppStatus`.
+-}
+type alias WhatsAppStatus =
+    { state : String
+    , pairCode : Maybe String
+    , phone : Maybe String
+    , connected : Bool
+    , synced : Bool
+    , historyChats : Int
+    , error : Maybe String
+    }
+
+
+whatsappOff : WhatsAppStatus
+whatsappOff =
+    { state = "off", pairCode = Nothing, phone = Nothing, connected = False, synced = False, historyChats = 0, error = Nothing }
+
+
 type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
@@ -267,6 +286,9 @@ type alias Model =
     , channelMenuOpen : Bool
     , signal : SignalStatus
     , confirmUnlink : Bool
+    , whatsapp : WhatsAppStatus
+    , whatsappPhone : String
+    , confirmWhatsAppUnlink : Bool
     , newMessageTo : Maybe String
     , pendingLaunch : Maybe Launch
     , shareDraft : Maybe { body : String, attachments : List Attachment }
@@ -330,6 +352,9 @@ init flags =
       , channelMenuOpen = False
       , signal = signalOff
       , confirmUnlink = False
+      , whatsapp = whatsappOff
+      , whatsappPhone = ""
+      , confirmWhatsAppUnlink = False
       , newMessageTo = Nothing
       , pendingLaunch = Nothing
       , shareDraft = Nothing
@@ -502,6 +527,22 @@ signalStatusDecoder =
         |> andMap (optional "error")
 
 
+whatsappStatusDecoder : Decoder WhatsAppStatus
+whatsappStatusDecoder =
+    let
+        optional name =
+            Decode.oneOf [ Decode.field name (Decode.nullable Decode.string), Decode.succeed Nothing ]
+    in
+    Decode.succeed WhatsAppStatus
+        |> andMap (Decode.field "state" Decode.string)
+        |> andMap (optional "pair_code")
+        |> andMap (optional "phone")
+        |> andMap (Decode.oneOf [ Decode.field "connected" Decode.bool, Decode.succeed False ])
+        |> andMap (Decode.oneOf [ Decode.field "synced" Decode.bool, Decode.succeed False ])
+        |> andMap (Decode.oneOf [ Decode.field "history_chats" Decode.int, Decode.succeed 0 ])
+        |> andMap (optional "error")
+
+
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
 andMap =
     Decode.map2 (|>)
@@ -589,6 +630,13 @@ type Msg
     | ShareSignalCode
     | CopySignalLink
     | OpenSignalSettings
+    | ReceivedWhatsAppStatus Encode.Value
+    | SetWhatsAppPhone String
+    | WhatsAppLink
+    | WhatsAppCancelLink
+    | WhatsAppUnlink
+    | SetConfirmWhatsAppUnlink Bool
+    | CopyWhatsAppCode
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -1262,6 +1310,45 @@ update msg model =
         OpenChatAccess ->
             ( model, Ports.openChatAccess () )
 
+        ReceivedWhatsAppStatus value ->
+            case Decode.decodeValue whatsappStatusDecoder value of
+                Ok status ->
+                    ( { model
+                        | whatsapp = status
+                        , confirmWhatsAppUnlink = model.confirmWhatsAppUnlink && status.state == "linked"
+                        , whatsappPhone =
+                            if String.isEmpty model.whatsappPhone then
+                                Maybe.withDefault "" status.phone
+
+                            else
+                                model.whatsappPhone
+                      }
+                    , Cmd.none
+                    )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        SetWhatsAppPhone phone ->
+            ( { model | whatsappPhone = phone }, Cmd.none )
+
+        WhatsAppLink ->
+            ( { model | whatsapp = { whatsappOff | state = "linking", phone = Just model.whatsappPhone } }
+            , Ports.whatsappLink model.whatsappPhone
+            )
+
+        WhatsAppCancelLink ->
+            ( model, Ports.whatsappCancelLink () )
+
+        WhatsAppUnlink ->
+            ( { model | confirmWhatsAppUnlink = False }, Ports.whatsappUnlink () )
+
+        SetConfirmWhatsAppUnlink on ->
+            ( { model | confirmWhatsAppUnlink = on }, Cmd.none )
+
+        CopyWhatsAppCode ->
+            ( model, Maybe.map Ports.copyText model.whatsapp.pairCode |> Maybe.withDefault Cmd.none )
+
         OpenAppInfo ->
             ( model, Ports.openAppInfo () )
 
@@ -1462,6 +1549,7 @@ subscriptions _ =
         , Ports.onError ReceivedError
         , Ports.onNavBack NavigateBack
         , Ports.onSignalStatus ReceivedSignalStatus
+        , Ports.onWhatsAppStatus ReceivedWhatsAppStatus
         ]
 
 
@@ -2467,6 +2555,14 @@ chatPerson model convo =
 isChatChannel : String -> Bool
 isChatChannel channel =
     channel == "whatsapp" || channel == "messenger"
+
+
+{-| Relay gets this chat app's messages: WhatsApp through its link, or either app
+through notification access.
+-}
+chatChannelOn : Model -> String -> Bool
+chatChannelOn model channel =
+    (channel == "whatsapp" && model.whatsapp.state == "linked") || model.snapshot.permissions.chats
 
 
 {-| The person whose 1:1 Signal chat this is.
@@ -3638,7 +3734,7 @@ viewMessages model =
                 , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Link Signal" ]
                 ]
 
-          else if isChatChannel model.channelFilter && not perms.chats && List.isEmpty shown then
+          else if isChatChannel model.channelFilter && not (chatChannelOn model model.channelFilter) && List.isEmpty shown then
             div [ class "empty-card" ]
                 [ p [] [ text ("Relay reads " ++ channelName model.channelFilter ++ " from its notifications. Turn on notification access to try it.") ]
                 , button [ class "btn-primary", onClick OpenSignalSettings ] [ text "Set up" ]
@@ -3659,7 +3755,11 @@ viewMessages model =
                                 "No text messages yet."
 
                             ( _, "whatsapp" ) ->
-                                "No WhatsApp messages yet. They show up here as they arrive."
+                                if model.whatsapp.state == "linked" then
+                                    "No WhatsApp messages yet. History arrives in batches after linking, and new messages as they come."
+
+                                else
+                                    "No WhatsApp messages yet. They show up here as they arrive."
 
                             ( _, "messenger" ) ->
                                 "No Messenger messages yet. They show up here as they arrive."
@@ -3748,7 +3848,7 @@ viewChannelMenu model =
             let
                 notLinked =
                     (key == "signal" && model.signal.state /= "linked")
-                        || (isChatChannel key && not perms.chats)
+                        || (isChatChannel key && not (chatChannelOn model key))
             in
             button
                 [ class
@@ -4218,6 +4318,7 @@ viewSettingsSheet model =
                 , viewPermRow "Call Log" "Read call history & durations" perms.calls "calls"
                 ]
             , viewSignalSettings model
+            , viewWhatsAppSettings model
             , viewChatSettings perms
             ]
         ]
@@ -4278,7 +4379,7 @@ viewChatSettings perms =
                 button [ class "btn-primary", onClick OpenChatAccess ] [ text "Turn on" ]
             ]
         , p [ class "person-sub wrap" ]
-            [ text "What to expect: only messages that arrive from now on, and only while their notifications are on and not muted. Chats read in the app before the notification shows are missed. Pictures show as \"Photo\". You can answer from Relay while a chat's notification is showing." ]
+            [ text "What to expect: only messages that arrive from now on, and only while their notifications are on and not muted. Your own messages and chats read in the app before the notification shows are missed. Pictures show as \"Photo\". You can answer from Relay while a chat's notification is showing. For all of WhatsApp, both sides and history, link it above instead." ]
         , if perms.chats then
             button [ class "link-btn", onClick OpenChatAccess ] [ text "Notification access settings" ]
 
@@ -4289,6 +4390,148 @@ viewChatSettings perms =
                 , button [ class "link-btn", onClick OpenAppInfo ] [ text "Open App info" ]
                 ]
         ]
+
+
+{-| WhatsApp as a linked device: Relay logs every message, yours and theirs, and its
+history. Linked by a pairing code typed into WhatsApp on this phone.
+-}
+viewWhatsAppSettings : Model -> Html Msg
+viewWhatsAppSettings model =
+    let
+        status =
+            model.whatsapp
+
+        row titleText sub action =
+            div [ class "card person-row" ]
+                [ div [ class "person-info" ]
+                    [ div [ class "person-name" ] [ text titleText ]
+                    , div [ class "person-sub wrap" ] [ text sub ]
+                    ]
+                , action
+                ]
+
+        errorNote =
+            case status.error of
+                Just message ->
+                    p [ class "search-note wrap" ] [ text message ]
+
+                Nothing ->
+                    text ""
+
+        history =
+            if status.historyChats > 0 then
+                " · history: " ++ String.fromInt status.historyChats ++ " chats"
+
+            else
+                ""
+    in
+    div [ class "section", id "whatsapp-settings" ]
+        [ span [ class "section-label" ] [ text "WhatsApp" ]
+        , case status.state of
+            "linked" ->
+                div [ class "section signal-card" ]
+                    [ row "WhatsApp"
+                        ("Linked to "
+                            ++ Maybe.withDefault "your account" status.phone
+                            ++ (if status.connected && status.synced then
+                                    " · up to date"
+
+                                else if status.connected then
+                                    " · catching up…"
+
+                                else
+                                    " · offline, retrying"
+                               )
+                            ++ history
+                        )
+                        (span [ class "pill pill-ok" ] [ text "Linked" ])
+                    , p [ class "person-sub wrap" ]
+                        [ text "Relay logs every WhatsApp message, yours and theirs, while it runs, and catches up when you open it. It only reads: answer in WhatsApp." ]
+                    , errorNote
+                    , if model.confirmWhatsAppUnlink then
+                        div [ class "card section" ]
+                            [ p [ class "person-sub wrap" ]
+                                [ text "Unlink Relay from WhatsApp? Relay removes itself from your linked devices and forgets the WhatsApp messages it logged. Your phone keeps everything." ]
+                            , div [ class "topbar-row" ]
+                                [ button [ class "link-btn", onClick (SetConfirmWhatsAppUnlink False) ] [ text "Keep" ]
+                                , button [ class "btn-primary", onClick WhatsAppUnlink ] [ text "Unlink" ]
+                                ]
+                            ]
+
+                      else
+                        button [ class "link-btn", onClick (SetConfirmWhatsAppUnlink True) ] [ text "Unlink WhatsApp" ]
+                    ]
+
+            "linking" ->
+                div [ class "card section signal-card" ]
+                    (case status.pairCode of
+                        Just code ->
+                            [ p [ class "banner-warn-title" ] [ text "Enter this code in WhatsApp" ]
+                            , p [ class "whatsapp-code" ] [ text (formatPairCode code) ]
+                            , p [ class "person-sub wrap" ]
+                                [ text "In WhatsApp: ⋮ (or Settings) → Linked devices → Link a device → Link with phone number instead, then type this code. WhatsApp may also show a notification asking you to enter it." ]
+                            , p [ class "person-sub wrap" ]
+                                [ text "Relay stays awake while you do (see the notification). When it's linked, WhatsApp sends your history in batches: keep Relay open for a few minutes." ]
+                            , div [ class "topbar-row" ]
+                                [ button [ class "link-btn", onClick WhatsAppCancelLink ] [ text "Cancel" ]
+                                , div [ class "chip-row" ]
+                                    [ button [ class "btn-secondary", onClick WhatsAppLink ] [ text "New code" ]
+                                    , button [ class "btn-primary", onClick CopyWhatsAppCode ] [ text "Copy code" ]
+                                    ]
+                                ]
+                            ]
+
+                        Nothing ->
+                            [ p [ class "person-sub" ] [ text "Asking WhatsApp for a code…" ]
+                            , button [ class "link-btn", onClick WhatsAppCancelLink ] [ text "Cancel" ]
+                            ]
+                    )
+
+            "starting" ->
+                row "WhatsApp" "Starting…" (text "")
+
+            _ ->
+                div [ class "section" ]
+                    [ row "WhatsApp"
+                        "Log every WhatsApp message, yours and theirs, with your history, and count chats as touches. Relay links as a device of your phone, like WhatsApp Web, and only reads. It uses an unofficial client library, which WhatsApp's terms don't allow: WhatsApp could block the account from linked devices."
+                        (text "")
+                    , Html.form [ class "composer", onSubmit WhatsAppLink ]
+                        [ input
+                            [ class "composer-input"
+                            , type_ "tel"
+                            , placeholder "Your WhatsApp number, e.g. +45 12 34 56 78"
+                            , value model.whatsappPhone
+                            , onInput SetWhatsAppPhone
+                            ]
+                            []
+                        , button
+                            [ type_ "submit"
+                            , class "btn-primary"
+                            , disabled (String.length (String.filter Char.isDigit model.whatsappPhone) < 8)
+                            ]
+                            [ text
+                                (if status.state == "error" then
+                                    "Try again"
+
+                                 else
+                                    "Link"
+                                )
+                            ]
+                        ]
+                    , errorNote
+                    ]
+        ]
+
+
+{-| A pairing code as WhatsApp shows it: "ABCD-EFGH".
+-}
+formatPairCode : String -> String
+formatPairCode code =
+    if String.length code == 8 then
+        String.left 4 code ++ "-" ++ String.dropLeft 4 code
+
+    else
+        code
 
 
 signalShareText : String

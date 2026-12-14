@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Brings the to-do notification back after a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Keeps Relay awake while Signal links (SignalLinkService). -->
+    <!-- Keeps Relay awake while Signal or WhatsApp links (SignalLinkService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
@@ -107,7 +107,7 @@
             android:name="dk.madsbuch.relay.phone.SmsStatusReceiver"
             android:exported="false" />
 
-        <!-- Keeps Relay awake while Signal links: you scan the code in Signal meanwhile. -->
+        <!-- Keeps Relay awake while Signal or WhatsApp links: you scan or enter the code in that app meanwhile. -->
         <service
             android:name="dk.madsbuch.relay.phone.SignalLinkService"
             android:exported="false"
