@@ -197,6 +197,36 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    whatsapp_chats (chat_key) {
+        chat_key -> Text,
+        title -> Text,
+        phone -> Text,
+        is_group -> Integer,
+    }
+}
+
+diesel::table! {
+    whatsapp_lids (lid) {
+        lid -> Text,
+        phone -> Text,
+    }
+}
+
+diesel::table! {
+    whatsapp_messages (id) {
+        id -> Integer,
+        chat_key -> Text,
+        msg_id -> Text,
+        sender_key -> Text,
+        sender_name -> Text,
+        direction -> Text,
+        sent_at -> BigInt,
+        body -> Text,
+        read -> Integer,
+    }
+}
+
 diesel::joinable!(contact_handles -> contacts (contact_id));
 diesel::joinable!(messages -> channels (channel_id));
 diesel::joinable!(messages -> contacts (contact_id));
@@ -226,4 +256,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     sms_read_marks,
     tags,
     touchpoints,
+    whatsapp_chats,
+    whatsapp_lids,
+    whatsapp_messages,
 );

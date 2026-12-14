@@ -118,7 +118,51 @@ Limits:
 - presage and libsignal are AGPL-3.0, which applies to Relay if it's distributed.
 - Building needs `protoc` (`apt-get install protobuf-compiler`).
 
-## WhatsApp and Messenger (experiment)
+## WhatsApp (linked device)
+
+Relay links to WhatsApp as a linked device of your phone, like WhatsApp Web (Settings →
+WhatsApp: enter your number, then **Link**), through
+[whatsapp-rust](https://github.com/oxidezap/whatsapp-rust), an unofficial Rust client.
+It only reads. It then:
+
+- logs every message in every chat, yours and theirs, including what you send from the
+  phone, and asks WhatsApp for your full history when it links (WhatsApp sends it in
+  batches over the following minutes);
+- lists WhatsApp chats in the Messages tab from that log, in place of the notification
+  reader's copies, and shows each chat as a thread (in groups, with who wrote each
+  message); edits replace the text, and messages deleted for everyone stay as "[Deleted]";
+- counts 1:1 chats as touches, by number;
+- opens a chat in WhatsApp's own app (wa.me to the chat's number) to answer.
+
+Linking needs no second screen: Relay asks WhatsApp for an 8-character code for your
+number, and you type it into WhatsApp on the same phone (Linked devices → Link a device →
+Link with phone number instead). Relay stays awake meanwhile (the same foreground
+service as Signal linking).
+
+How it works: `src-tauri/src/whatsapp.rs` runs the client on its own thread and runtime,
+keeps a connection open while the app runs (the library reconnects by itself) and
+copies each message, history batch, contact name and read mark into Relay's own tables
+(`whatsapp_messages`, `whatsapp_chats`, `whatsapp_lids`; `src-tauri/src/whatsapp_index.rs`).
+WhatsApp sometimes names a person by a hidden id (a LID) instead of their number; Relay
+files such a chat under the hidden id until WhatsApp reveals the number, then merges it
+into the chat with the number. whatsapp-rust keeps the keys and protocol state in
+`whatsapp.sqlite` in the app's private storage; `whatsapp.linked` marks that a link exists.
+
+Limits:
+
+- **It's against WhatsApp's terms.** WhatsApp doesn't allow unofficial clients and could
+  block the account from linked devices, or worse. Reading only lowers that risk.
+- **Receiving needs the app running.** WhatsApp queues messages for the device, and Relay
+  catches up when it opens. If Relay isn't opened for a long time, WhatsApp logs it out;
+  Relay keeps what it logged, and linking again goes on from there.
+- Text only: pictures, voice messages, files and stickers show as labels ("[Photo]
+  caption"). Reactions aren't logged.
+- whatsapp-rust shares Relay's SQLite (Diesel's `libsqlite3-sys` 0.36): its own bundled
+  SQLite is off, since only one copy can be linked into the app.
+- Unlink (Settings → WhatsApp) removes Relay from your linked devices and forgets the
+  messages it logged.
+
+## WhatsApp and Messenger from notifications (experiment)
 
 WhatsApp and Messenger have no API for other apps, so Relay reads their messages from
 their notifications (Settings → WhatsApp & Messenger → **Turn on**, which opens
@@ -127,7 +171,8 @@ Android's notification access). `ChatListener` reads only `com.whatsapp`,
 dismisses nothing. Messages go to `relay_chats.db` (`ChatStore`), natively, since the
 listener runs whether or not Relay is open. Then Relay:
 
-- lists the chats in Messages, under WhatsApp and Messenger in the channel menu;
+- lists the chats in Messages, under WhatsApp and Messenger in the channel menu (WhatsApp
+  only until it's linked as a device, above, which logs all of it);
 - shows each chat as a thread (in groups, with who wrote each message);
 - answers through the notification's Reply button while the chat's notification is
   showing, and otherwise opens the chat in its app;
@@ -138,7 +183,7 @@ What it can't do:
 
 - It only sees what notifications show: messages from when access was turned on, in
   chats that aren't muted, and not ones read in the app before the notification
-  appeared. Pictures and other media show as "📷 Photo" or the app's own text.
+  appeared. Your own messages are mostly missing. Pictures and other media show as "📷 Photo" or the app's own text.
 - A chat counts as read when its notification goes away.
 - Android 13+ blocks notification access for apps installed outside an app store
   ("restricted setting"). App info → ⋮ → **Allow restricted settings** unblocks it.

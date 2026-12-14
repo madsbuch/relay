@@ -17,6 +17,10 @@ port module Ports exposing
     , onLaunchRequest
     , onNavBack
     , onSignalStatus
+    , onWhatsAppStatus
+    , whatsappLink
+    , whatsappCancelLink
+    , whatsappUnlink
     , signalLink
     , signalCancelLink
     , signalUnlink
@@ -214,6 +218,23 @@ port copyText : String -> Cmd msg
 
 
 port onSignalStatus : (Encode.Value -> msg) -> Sub msg
+
+
+-- WHATSAPP
+
+
+{-| Starts linking WhatsApp for this number (with country code).
+-}
+port whatsappLink : String -> Cmd msg
+
+
+port whatsappCancelLink : () -> Cmd msg
+
+
+port whatsappUnlink : () -> Cmd msg
+
+
+port onWhatsAppStatus : (Encode.Value -> msg) -> Sub msg
 
 
 {-| The phone's SIMs: `{ canList, sims : [{ id, label }], selected }` (-1: none picked). -}

@@ -97,6 +97,16 @@ class SendMmsArgs {
 @InvokeArg
 class ActiveArgs {
     var active: Boolean = false
+    /** What's linking: "signal" or "whatsapp". */
+    var app: String = "signal"
+}
+
+@InvokeArg
+class OpenChatArgs {
+    lateinit var app: String
+    lateinit var threadKey: String
+    /** A 1:1 chat's number, when Relay knows it from elsewhere (the WhatsApp link). */
+    var phone: String = ""
 }
 
 @InvokeArg
@@ -468,7 +478,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun setSignalLinking(invoke: Invoke) {
         val args = invoke.parseArgs(ActiveArgs::class.java)
-        SignalLinkService.setActive(activity.applicationContext, args.active)
+        SignalLinkService.setActive(activity.applicationContext, args.active, args.app)
         invoke.resolve()
     }
 
@@ -574,9 +584,9 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun openChat(invoke: Invoke) {
-        val args = invoke.parseArgs(ChatArgs::class.java)
+        val args = invoke.parseArgs(OpenChatArgs::class.java)
         try {
-            ChatListener.open(activity, args.app, args.threadKey)
+            ChatListener.open(activity, args.app, args.threadKey, args.phone)
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject(e.message ?: "Couldn't open the chat")

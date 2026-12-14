@@ -292,6 +292,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
+    pub async fn set_linking(&self, _active: bool, _app: &str) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn discard_attachment(&self, _id: &str) -> crate::Result<()> {
         Ok(())
     }
@@ -322,7 +326,7 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
-    pub async fn open_chat(&self, _app: &str, _thread_key: &str) -> crate::Result<()> {
+    pub async fn open_chat(&self, _app: &str, _thread_key: &str, _phone: &str) -> crate::Result<()> {
         Ok(())
     }
 
