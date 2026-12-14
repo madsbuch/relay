@@ -99,7 +99,14 @@ impl<R: Runtime> RelayPhone<R> {
     }
 
     pub async fn set_signal_linking(&self, active: bool) -> crate::Result<()> {
-        let _: serde_json::Value = self.call("setSignalLinking", json!({ "active": active })).await?;
+        self.set_linking(active, "signal").await
+    }
+
+    /// Keeps Relay awake while it links to `app` ("signal" or "whatsapp").
+    pub async fn set_linking(&self, active: bool, app: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self
+            .call("setSignalLinking", json!({ "active": active, "app": app }))
+            .await?;
         Ok(())
     }
 
@@ -147,9 +154,11 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
-    pub async fn open_chat(&self, app: &str, thread_key: &str) -> crate::Result<()> {
+    /// Opens a chat in its app; `phone` (a 1:1 chat's number, or "") opens it directly
+    /// when the chat isn't one Relay saw in a notification.
+    pub async fn open_chat(&self, app: &str, thread_key: &str, phone: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
-            .call("openChat", json!({ "app": app, "threadKey": thread_key }))
+            .call("openChat", json!({ "app": app, "threadKey": thread_key, "phone": phone }))
             .await?;
         Ok(())
     }

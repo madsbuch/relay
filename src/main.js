@@ -394,6 +394,40 @@ app.ports.signalUnlink.subscribe(async () => {
   refreshSignalStatus();
 });
 
+// WhatsApp (linked device, read-only): its status, and (when its messages change) the
+// lists and touches.
+async function refreshWhatsAppStatus() {
+  try {
+    app.ports.onWhatsAppStatus.send(await invoke("whatsapp_status"));
+  } catch {
+    // Not available.
+  }
+}
+
+let whatsappRefresh = null;
+window.addEventListener("relay:whatsapp-changed", () => {
+  // History arrives in large bursts: refresh once per burst.
+  if (whatsappRefresh) return;
+  whatsappRefresh = window.setTimeout(async () => {
+    whatsappRefresh = null;
+    await refreshWhatsAppStatus();
+    app.ports.onSmsChanged.send(null);
+    callSnapshot("load_snapshot");
+  }, 800);
+});
+refreshWhatsAppStatus();
+
+app.ports.whatsappLink.subscribe(async (phone) => {
+  await callVoid("whatsapp_link", { phone });
+  refreshWhatsAppStatus();
+});
+app.ports.whatsappCancelLink.subscribe(() => callVoid("whatsapp_cancel_link"));
+app.ports.whatsappUnlink.subscribe(async () => {
+  await callVoid("whatsapp_unlink");
+  refreshWhatsAppStatus();
+  app.ports.onSmsChanged.send(null);
+});
+
 // SVG data URLs (the link code) become PNGs, which every share target opens.
 function toPngBase64(dataUrl) {
   return new Promise((resolve, reject) => {

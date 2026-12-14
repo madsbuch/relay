@@ -1612,6 +1612,17 @@ select {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
+/* The WhatsApp pairing code: read across, then typed into WhatsApp. */
+.whatsapp-code {
+  margin: 8px auto;
+  text-align: center;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+
 .signal-qr {
   display: block;
   width: min(100%, 280px);

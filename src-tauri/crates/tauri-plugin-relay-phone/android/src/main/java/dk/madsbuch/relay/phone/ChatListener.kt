@@ -62,6 +62,19 @@ class ChatListener : NotificationListenerService() {
             return Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         }
 
+        /** The installed package of [app] (WhatsApp Business if that's the one there). */
+        private fun installedPackage(context: Context, app: String): String {
+            val packages = APPS.filterValues { it == app }.keys
+            return packages.firstOrNull {
+                try {
+                    context.packageManager.getPackageInfo(it, 0)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            } ?: packages.first()
+        }
+
         fun installed(context: Context, app: String): Boolean =
             APPS.filterValues { it == app }.keys.any {
                 try {
@@ -98,8 +111,11 @@ class ChatListener : NotificationListenerService() {
 
         fun canReply(app: String, key: String): Boolean = live["$app:$key"]?.reply != null
 
-        /** Opens the chat in its app: the notification's own tap action, a wa.me link, or the app. */
-        fun open(context: Context, app: String, key: String) {
+        /**
+         * Opens the chat in its app: the notification's own tap action, a wa.me link (to
+         * [phone], else the number Relay saw for the chat), or the app.
+         */
+        fun open(context: Context, app: String, key: String, phone: String = "") {
             live["$app:$key"]?.open?.let {
                 try {
                     it.send()
@@ -108,8 +124,8 @@ class ChatListener : NotificationListenerService() {
                 }
             }
             val store = ChatStore.get(context)
-            val pkg = store.packageOf(app, key) ?: APPS.entries.first { it.value == app }.key
-            val digits = store.phoneOf(app, key).filter { it.isDigit() }
+            val pkg = store.packageOf(app, key) ?: installedPackage(context, app)
+            val digits = phone.ifBlank { store.phoneOf(app, key) }.filter { it.isDigit() }
             if (app == "whatsapp" && digits.isNotEmpty()) {
                 val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
                     .setPackage(pkg)

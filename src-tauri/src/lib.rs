@@ -6,6 +6,8 @@ mod replies;
 mod schema;
 mod signal;
 mod signal_index;
+mod whatsapp;
+mod whatsapp_index;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -15,6 +17,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_relay_phone::RelayPhoneExt;
 
 use crate::signal::{Signal, SignalStatus};
+use crate::whatsapp::{WhatsApp, WhatsAppStatus};
 
 use crate::models::{
     AppSnapshotDto, ConversationDto, CreateReminderInput, LaunchRequestDto, LogTouchpointInput,
@@ -38,6 +41,18 @@ fn lock_db<'a>(
         .conn
         .lock()
         .map_err(|_| "Database lock poisoned".to_string())
+}
+
+/// WhatsApp chats come from Relay's own log (the linked device) once it is linked or
+/// holds messages; until then, from the notification reader.
+fn whatsapp_logged(app: &AppHandle, state: &State<'_, AppState>) -> bool {
+    if app.state::<WhatsApp>().is_linked() {
+        return true;
+    }
+    lock_db(state)
+        .ok()
+        .and_then(|mut conn| whatsapp_index::has_messages(&mut conn).ok())
+        .unwrap_or(false)
 }
 
 async fn sync_and_snapshot(
@@ -73,6 +88,16 @@ async fn sync_and_snapshot(
     }
 
     let mut conn = lock_db(state)?;
+    // WhatsApp, from the linked device's log: 1:1 chats by number.
+    for (phone, at) in whatsapp_index::touches(&mut conn)? {
+        if let Some(phone_suffix) = db::phone_suffix(&phone) {
+            touches.push(tauri_plugin_relay_phone::models::PhoneTouch {
+                phone_suffix,
+                at,
+                channel: "whatsapp".into(),
+            });
+        }
+    }
     if !contacts.is_empty() {
         db::sync_device_data(&mut conn, &contacts, &touches)?;
         db::record_named_touches(&mut conn, &named_touches)?;
@@ -226,19 +251,29 @@ async fn list_conversations(
         })
         .collect();
     all.extend(signal);
+    let logged = whatsapp_logged(&app, &state);
+    if logged {
+        let mut conn = lock_db(&state)?;
+        all.extend(whatsapp_index::conversations(&mut conn, CONVERSATION_LIMIT as i64)?);
+    }
     let chats = app
         .relay_phone()
         .chat_conversations(CONVERSATION_LIMIT)
         .await
         .unwrap_or_default();
-    // When each chat was last opened in its own app, where Relay can't see replies.
+    // When each chat was last opened in its own app, where Relay can't see replies (the
+    // WhatsApp log sees both sides, so it needs none).
     let opened: HashMap<String, i64> = chats
         .iter()
+        .filter(|c| !(logged && c.app == "whatsapp"))
         .map(|c| (format!("{}:{}", c.app, c.thread_key), c.opened_at))
         .collect();
     all.extend(
         chats
             .into_iter()
+            // The log has every WhatsApp message; the notification reader's copies would
+            // show each chat twice.
+            .filter(|c| !(logged && c.app == "whatsapp"))
             .map(|c| ConversationDto {
                 is_group: c.is_group,
                 reply_due_at: None,
@@ -361,6 +396,29 @@ async fn signal_unlink(signal: State<'_, Signal>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn whatsapp_status(whatsapp: State<'_, WhatsApp>) -> WhatsAppStatus {
+    whatsapp.status()
+}
+
+/// Starts linking to the WhatsApp account of this number: Relay shows a code to enter in
+/// WhatsApp.
+#[tauri::command]
+fn whatsapp_link(whatsapp: State<'_, WhatsApp>, phone: String) -> Result<(), String> {
+    whatsapp.link(phone)
+}
+
+#[tauri::command]
+fn whatsapp_cancel_link(whatsapp: State<'_, WhatsApp>) -> Result<(), String> {
+    whatsapp.cancel_link()
+}
+
+/// Removes Relay from WhatsApp's linked devices and forgets the messages it logged.
+#[tauri::command]
+async fn whatsapp_unlink(whatsapp: State<'_, WhatsApp>) -> Result<(), String> {
+    whatsapp.unlink().await
+}
+
+#[tauri::command]
 async fn list_sims(app: AppHandle) -> Result<serde_json::Value, String> {
     app.relay_phone().list_sims().await.map_err(|e| e.to_string())
 }
@@ -403,10 +461,17 @@ async fn open_signal_chat(app: AppHandle, state: State<'_, AppState>, thread_key
 #[tauri::command]
 async fn get_chat_thread(
     app: AppHandle,
+    state: State<'_, AppState>,
     channel: String,
     thread_key: String,
     before: Option<i64>,
 ) -> Result<SmsThreadDto, String> {
+    if channel == "whatsapp" && whatsapp_logged(&app, &state) {
+        let mut conn = lock_db(&state)?;
+        let (messages, has_more) = whatsapp_index::thread(&mut conn, &thread_key, before, SMS_THREAD_PAGE as i64)?;
+        // Read-only: Relay logs WhatsApp and never sends.
+        return Ok(SmsThreadDto { before, messages, has_more, can_reply: false });
+    }
     let thread = app
         .relay_phone()
         .chat_thread(&channel, &thread_key, before, SMS_THREAD_PAGE)
@@ -434,7 +499,16 @@ async fn get_chat_thread(
 }
 
 #[tauri::command]
-async fn mark_chat_read(app: AppHandle, channel: String, thread_key: String) -> Result<(), String> {
+async fn mark_chat_read(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    thread_key: String,
+) -> Result<(), String> {
+    if channel == "whatsapp" && whatsapp_logged(&app, &state) {
+        let mut conn = lock_db(&state)?;
+        return whatsapp_index::mark_chat_read(&mut conn, &thread_key).map(|_| ());
+    }
     app.relay_phone()
         .chat_mark_read(&channel, &thread_key)
         .await
@@ -443,7 +517,16 @@ async fn mark_chat_read(app: AppHandle, channel: String, thread_key: String) -> 
 
 /// Answers a WhatsApp or Messenger chat through its notification's Reply button.
 #[tauri::command]
-async fn send_chat(app: AppHandle, channel: String, thread_key: String, body: String) -> Result<(), String> {
+async fn send_chat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    thread_key: String,
+    body: String,
+) -> Result<(), String> {
+    if channel == "whatsapp" && whatsapp_logged(&app, &state) {
+        return Err("Relay only reads WhatsApp. Answer in WhatsApp.".into());
+    }
     app.relay_phone()
         .chat_reply(&channel, &thread_key, &body)
         .await
@@ -451,9 +534,22 @@ async fn send_chat(app: AppHandle, channel: String, thread_key: String, body: St
 }
 
 #[tauri::command]
-async fn open_chat(app: AppHandle, channel: String, thread_key: String) -> Result<(), String> {
+async fn open_chat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    thread_key: String,
+) -> Result<(), String> {
+    // A chat from the WhatsApp log opens by its number (Android has no notification of it).
+    let phone = if channel == "whatsapp" && whatsapp_logged(&app, &state) {
+        let mut conn = lock_db(&state)?;
+        whatsapp_index::mark_chat_read(&mut conn, &thread_key)?;
+        whatsapp_index::phone_for_chat(&mut conn, &thread_key)?
+    } else {
+        String::new()
+    };
     app.relay_phone()
-        .open_chat(&channel, &thread_key)
+        .open_chat(&channel, &thread_key, &phone)
         .await
         .map_err(|e| e.to_string())
 }
@@ -876,7 +972,8 @@ pub fn run() {
                 conn: Mutex::new(conn),
             });
             app.manage(agent::Operator::default());
-            app.manage(Signal::start(app.handle().clone(), data_dir));
+            app.manage(Signal::start(app.handle().clone(), data_dir.clone()));
+            app.manage(WhatsApp::start(app.handle().clone(), data_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -887,6 +984,10 @@ pub fn run() {
             signal_cancel_link,
             signal_resume,
             signal_unlink,
+            whatsapp_status,
+            whatsapp_link,
+            whatsapp_cancel_link,
+            whatsapp_unlink,
             open_signal_chat,
             get_chat_thread,
             mark_chat_read,

@@ -15,9 +15,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
 /**
- * Keeps Relay running while it links to Signal. Linking holds a connection open to
- * Signal's servers until the phone scans the code; you scan in Signal, so Relay is in the
- * background then, and Android freezes background apps, which drops that connection.
+ * Keeps Relay running while it links to Signal or WhatsApp. Linking holds a connection
+ * open until the phone scans the code (Signal) or takes the pairing code (WhatsApp); you do
+ * that in the other app, so Relay is in the background then, and Android freezes
+ * background apps, which drops that connection.
  * A foreground service (with a quiet notification) keeps Relay awake for those minutes.
  */
 class SignalLinkService : Service() {
@@ -34,10 +35,17 @@ class SignalLinkService : Service() {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
             PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
+        val whatsapp = intent?.getStringExtra(EXTRA_APP) == "whatsapp"
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.relay_ic_message)
-            .setContentTitle("Linking Signal")
-            .setContentText("Scan the code in Signal: Settings → Linked devices.")
+            .setContentTitle(if (whatsapp) "Linking WhatsApp" else "Linking Signal")
+            .setContentText(
+                if (whatsapp) {
+                    "Enter Relay's code in WhatsApp: Linked devices → Link with phone number instead."
+                } else {
+                    "Scan the code in Signal: Settings → Linked devices."
+                },
+            )
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)
@@ -75,10 +83,12 @@ class SignalLinkService : Service() {
         private const val CHANNEL = "relay_signal_link"
         private const val NOTIFICATION_ID = 7401
         private const val ACTION_STOP = "dk.madsbuch.relay.phone.SIGNAL_LINK_STOP"
+        private const val EXTRA_APP = "dk.madsbuch.relay.phone.LINK_APP"
         private const val MAX_MS = 15L * 60 * 1000
 
-        fun setActive(context: Context, active: Boolean) {
-            val intent = Intent(context, SignalLinkService::class.java)
+        /** Starts or stops keeping Relay awake while [app] ("signal" or "whatsapp") links. */
+        fun setActive(context: Context, active: Boolean, app: String = "signal") {
+            val intent = Intent(context, SignalLinkService::class.java).putExtra(EXTRA_APP, app)
             try {
                 if (active) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
