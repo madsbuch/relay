@@ -41,21 +41,44 @@ function applyTheme(pref, animate) {
     window.matchMedia("(prefers-color-scheme: dark)").matches;
   const resolved =
     pref === "light" || pref === "dark" ? pref : sysDark ? "dark" : "light";
+  const root = document.documentElement;
+  if (root.dataset.theme === resolved) return;
 
-  if (animate) {
-    document.documentElement.classList.add("theme-transitioning");
-    window.setTimeout(() => {
-      document.documentElement.classList.remove("theme-transitioning");
-    }, 580);
-  }
+  const swap = () => {
+    root.dataset.theme = resolved;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", resolved === "light" ? "#f4f7f5" : "#030404");
+    }
+  };
 
-  document.documentElement.dataset.theme = resolved;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute("content", resolved === "light" ? "#f4f7f5" : "#030404");
+  // The switch itself is instant: nothing fades on its own (`theme-switching` turns off
+  // every transition, the background's included). Where the WebView can, the old screen
+  // and the new one are crossfaded as two pictures (a view transition), which costs the
+  // same however many blurred cards are on screen. Fading each element instead redrew
+  // every blur on every frame, which Android couldn't keep up with: it flickered.
+  const reduced =
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  root.classList.add("theme-switching");
+  if (animate && !reduced && document.startViewTransition) {
+    const transition = document.startViewTransition(swap);
+    // The system bars change halfway through the crossfade.
+    transition.ready
+      .then(() => window.setTimeout(() => styleSystemBars(resolved), THEME_FADE_MS / 2))
+      .catch(() => styleSystemBars(resolved));
+    transition.finished.finally(() => root.classList.remove("theme-switching"));
+  } else {
+    swap();
+    styleSystemBars(resolved);
+    // Two frames: the new colours are painted before transitions come back on.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => root.classList.remove("theme-switching")),
+    );
   }
-  styleSystemBars(resolved);
 }
+
+// Matches the view transition's duration in styles.css.
+const THEME_FADE_MS = 320;
 
 // Android's status and navigation bars ignore theme-color, so style them natively.
 function styleSystemBars(resolved) {

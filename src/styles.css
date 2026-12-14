@@ -39,7 +39,6 @@
   --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --ease-organic: cubic-bezier(0.22, 1, 0.36, 1);
-  --theme-duration: 540ms;
   --radius-sm: 10px;
   --radius-md: 18px;
   --radius-lg: 24px;
@@ -93,13 +92,19 @@
   --shadow-lg: 0 18px 44px rgba(15, 32, 24, 0.12);
 }
 
-html.theme-transitioning,
-html.theme-transitioning *,
-html.theme-transitioning *::before,
-html.theme-transitioning *::after {
-  transition-property: background-color, color, border-color, box-shadow, fill, stroke, opacity !important;
-  transition-duration: var(--theme-duration) !important;
-  transition-timing-function: var(--ease-organic) !important;
+/* Switching theme (applyTheme in main.js): everything takes its new colours at once, and
+   the old and new screens are crossfaded as two pictures. */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 320ms;
+  animation-timing-function: var(--ease-organic);
 }
 
 * {
