@@ -315,6 +315,25 @@ whatsappOff =
     { state = "off", pairCode = Nothing, phone = Nothing, connected = False, synced = False, historyChats = 0, error = Nothing }
 
 
+{-| Messenger, read through the user's Facebook session (read-only). See Rust
+`messenger::MessengerStatus`.
+-}
+type alias MessengerStatus =
+    { state : String
+    , name : Maybe String
+    , connected : Bool
+    , encrypted : String
+    , threads : Int
+    , messages : Int
+    , error : Maybe String
+    }
+
+
+messengerOff : MessengerStatus
+messengerOff =
+    { state = "off", name = Nothing, connected = False, encrypted = "off", threads = 0, messages = 0, error = Nothing }
+
+
 type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
@@ -331,6 +350,10 @@ type alias Model =
     , whatsapp : WhatsAppStatus
     , whatsappPhone : String
     , confirmWhatsAppUnlink : Bool
+    , messenger : MessengerStatus
+    , confirmMessengerLogout : Bool
+    , messengerPaste : Bool
+    , messengerCookies : String
     , newMessageTo : Maybe String
     , pendingLaunch : Maybe Launch
     , shareDraft : Maybe { body : String, attachments : List Attachment }
@@ -410,6 +433,10 @@ init flags =
       , whatsapp = whatsappOff
       , whatsappPhone = ""
       , confirmWhatsAppUnlink = False
+      , messenger = messengerOff
+      , confirmMessengerLogout = False
+      , messengerPaste = False
+      , messengerCookies = ""
       , newMessageTo = Nothing
       , pendingLaunch = Nothing
       , shareDraft = Nothing
@@ -646,6 +673,22 @@ whatsappStatusDecoder =
         |> andMap (optional "error")
 
 
+messengerStatusDecoder : Decoder MessengerStatus
+messengerStatusDecoder =
+    let
+        optional name =
+            Decode.oneOf [ Decode.field name (Decode.nullable Decode.string), Decode.succeed Nothing ]
+    in
+    Decode.succeed MessengerStatus
+        |> andMap (Decode.field "state" Decode.string)
+        |> andMap (optional "name")
+        |> andMap (Decode.oneOf [ Decode.field "connected" Decode.bool, Decode.succeed False ])
+        |> andMap (Decode.oneOf [ Decode.field "encrypted" Decode.string, Decode.succeed "off" ])
+        |> andMap (Decode.oneOf [ Decode.field "threads" Decode.int, Decode.succeed 0 ])
+        |> andMap (Decode.oneOf [ Decode.field "messages" Decode.int, Decode.succeed 0 ])
+        |> andMap (optional "error")
+
+
 andMap : Decoder a -> Decoder (a -> b) -> Decoder b
 andMap =
     Decode.map2 (|>)
@@ -761,6 +804,14 @@ type Msg
     | WhatsAppUnlink
     | SetConfirmWhatsAppUnlink Bool
     | CopyWhatsAppCode
+    | ReceivedMessengerStatus Encode.Value
+    | MessengerLogin
+    | SetMessengerPaste Bool
+    | SetMessengerCookies String
+    | MessengerLoginCookies
+    | MessengerLogout
+    | SetConfirmMessengerLogout Bool
+    | MessengerCopyLog
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -1684,6 +1735,42 @@ update msg model =
         CopyWhatsAppCode ->
             ( model, Maybe.map Ports.copyText model.whatsapp.pairCode |> Maybe.withDefault Cmd.none )
 
+        ReceivedMessengerStatus value ->
+            case Decode.decodeValue messengerStatusDecoder value of
+                Ok status ->
+                    ( { model
+                        | messenger = status
+                        , confirmMessengerLogout = model.confirmMessengerLogout && status.state /= "off"
+                      }
+                    , Cmd.none
+                    )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
+        MessengerLogin ->
+            ( { model | messenger = { messengerOff | state = "logging_in" } }, Ports.messengerLogin () )
+
+        SetMessengerPaste on ->
+            ( { model | messengerPaste = on }, Cmd.none )
+
+        SetMessengerCookies cookies ->
+            ( { model | messengerCookies = cookies }, Cmd.none )
+
+        MessengerLoginCookies ->
+            ( { model | messenger = { messengerOff | state = "connecting" }, messengerCookies = "", messengerPaste = False }
+            , Ports.messengerLoginCookies model.messengerCookies
+            )
+
+        MessengerLogout ->
+            ( { model | confirmMessengerLogout = False }, Ports.messengerLogout () )
+
+        SetConfirmMessengerLogout on ->
+            ( { model | confirmMessengerLogout = on }, Cmd.none )
+
+        MessengerCopyLog ->
+            ( model, Ports.messengerCopyLog () )
+
         OpenAppInfo ->
             ( model, Ports.openAppInfo () )
 
@@ -1890,6 +1977,7 @@ subscriptions _ =
         , Ports.onNavBack NavigateBack
         , Ports.onSignalStatus ReceivedSignalStatus
         , Ports.onWhatsAppStatus ReceivedWhatsAppStatus
+        , Ports.onMessengerStatus ReceivedMessengerStatus
         , Ports.onOperatorReply ReceivedOperatorReply
         , Ports.onOperatorError ReceivedOperatorError
         , Ports.onOperatorUndone ReceivedOperatorUndone
@@ -3048,7 +3136,16 @@ through notification access.
 -}
 chatChannelOn : Model -> String -> Bool
 chatChannelOn model channel =
-    (channel == "whatsapp" && model.whatsapp.state == "linked") || model.snapshot.permissions.chats
+    (channel == "whatsapp" && model.whatsapp.state == "linked")
+        || (channel == "messenger" && messengerOn model)
+        || model.snapshot.permissions.chats
+
+
+{-| Relay reads Messenger through a Facebook session.
+-}
+messengerOn : Model -> Bool
+messengerOn model =
+    List.member model.messenger.state [ "connecting", "connected", "offline" ]
 
 
 {-| The person whose 1:1 Signal chat this is.
@@ -4479,7 +4576,11 @@ viewMessages model =
                                     "No WhatsApp messages yet. They show up here as they arrive."
 
                             ( _, "messenger" ) ->
-                                "No Messenger messages yet. They show up here as they arrive."
+                                if messengerOn model then
+                                    "No Messenger messages yet. Your chats show up here once Relay has loaded them from Facebook."
+
+                                else
+                                    "No Messenger messages yet. They show up here as they arrive."
 
                             _ ->
                                 "No messages yet."
@@ -5041,6 +5142,7 @@ viewSettingsSheet model =
                 ]
             , viewSignalSettings model
             , viewWhatsAppSettings model
+            , viewMessengerSettings model
             , viewChatSettings perms
             , viewOperatorSettings model
             ]
@@ -5296,6 +5398,168 @@ viewWhatsAppSettings model =
                         ]
                     , errorNote
                     ]
+        ]
+
+
+{-| Messenger through the user's Facebook session: Relay logs every message, yours and
+theirs. Logged in on Facebook's own page (Android) or with pasted cookies (desktop).
+-}
+viewMessengerSettings : Model -> Html Msg
+viewMessengerSettings model =
+    let
+        status =
+            model.messenger
+
+        row titleText sub action =
+            div [ class "card person-row" ]
+                [ div [ class "person-info" ]
+                    [ div [ class "person-name" ] [ text titleText ]
+                    , div [ class "person-sub wrap" ] [ text sub ]
+                    ]
+                , action
+                ]
+
+        errorNote =
+            case status.error of
+                Just message ->
+                    p [ class "search-note wrap" ] [ text message ]
+
+                Nothing ->
+                    text ""
+
+        copyLog =
+            button [ class "link-btn", onClick MessengerCopyLog ] [ text "Copy connection log" ]
+
+        counts =
+            if status.messages > 0 then
+                " · " ++ String.fromInt status.messages ++ " messages in " ++ String.fromInt status.threads ++ " chats"
+
+            else
+                ""
+
+        encrypted =
+            case status.encrypted of
+                "connected" ->
+                    " · encrypted chats on"
+
+                "connecting" ->
+                    " · connecting encrypted chats…"
+
+                "error" ->
+                    " · encrypted chats failed"
+
+                _ ->
+                    ""
+    in
+    div [ class "section", id "messenger-settings" ]
+        [ span [ class "section-label" ] [ text "Messenger" ]
+        , case status.state of
+            "logging_in" ->
+                row "Messenger" "Waiting for you to log in to Facebook…" (text "")
+
+            "connecting" ->
+                div [ class "section signal-card" ]
+                    [ row "Messenger" "Connecting to Facebook…" (text "")
+                    , errorNote
+                    , copyLog
+                    ]
+
+            "starting" ->
+                row "Messenger" "Starting…" (text "")
+
+            "off" ->
+                viewMessengerLogin model status errorNote
+
+            "error" ->
+                div []
+                    [ viewMessengerLogin model status errorNote
+                    , copyLog
+                    ]
+
+            _ ->
+                div [ class "section signal-card" ]
+                    [ row "Messenger"
+                        ("Logged in"
+                            ++ (case status.name of
+                                    Just name ->
+                                        " as " ++ name
+
+                                    Nothing ->
+                                        ""
+                               )
+                            ++ (if status.connected then
+                                    " · live"
+
+                                else
+                                    " · offline, retrying"
+                               )
+                            ++ encrypted
+                            ++ counts
+                        )
+                        (span [ class "pill pill-ok" ] [ text "On" ])
+                    , p [ class "person-sub wrap" ]
+                        [ text "Relay logs every Messenger message, yours and theirs, while it runs. It only reads: answer in Messenger." ]
+                    , errorNote
+                    , copyLog
+                    , if model.confirmMessengerLogout then
+                        div [ class "card section" ]
+                            [ p [ class "person-sub wrap" ]
+                                [ text "Log Relay out of Facebook? Relay ends its session and forgets the Messenger messages it logged. Messenger keeps everything." ]
+                            , div [ class "topbar-row" ]
+                                [ button [ class "link-btn", onClick (SetConfirmMessengerLogout False) ] [ text "Keep" ]
+                                , button [ class "btn-primary", onClick MessengerLogout ] [ text "Log out" ]
+                                ]
+                            ]
+
+                      else
+                        button [ class "link-btn", onClick (SetConfirmMessengerLogout True) ] [ text "Log out of Messenger" ]
+                    ]
+        ]
+
+
+viewMessengerLogin : Model -> MessengerStatus -> Html Msg -> Html Msg
+viewMessengerLogin model status errorNote =
+    div [ class "section" ]
+        [ div [ class "card person-row" ]
+            [ div [ class "person-info" ]
+                [ div [ class "person-name" ] [ text "Messenger" ]
+                , div [ class "person-sub wrap" ]
+                    [ text "Log every Messenger message, yours and theirs, and count chats as touches. You log in on Facebook's own page; Relay keeps the session and reads Messenger with it, like Messenger in a browser, and only reads. It's an unofficial client, which Facebook's terms don't allow: Facebook could ask you to confirm the login, or restrict the account." ]
+                ]
+            ]
+        , div [ class "topbar-row" ]
+            [ button [ class "link-btn", onClick (SetMessengerPaste (not model.messengerPaste)) ] [ text "Paste cookies instead" ]
+            , button [ class "btn-primary", onClick MessengerLogin ]
+                [ text
+                    (if status.state == "error" then
+                        "Log in again"
+
+                     else
+                        "Log in with Facebook"
+                    )
+                ]
+            ]
+        , if model.messengerPaste then
+            Html.form [ class "composer", onSubmit MessengerLoginCookies ]
+                [ input
+                    [ class "composer-input"
+                    , type_ "text"
+                    , placeholder "c_user=…; xs=…; datr=… (from facebook.com)"
+                    , value model.messengerCookies
+                    , onInput SetMessengerCookies
+                    ]
+                    []
+                , button
+                    [ type_ "submit"
+                    , class "btn-primary"
+                    , disabled (not (String.contains "c_user=" model.messengerCookies && String.contains "xs=" model.messengerCookies))
+                    ]
+                    [ text "Use" ]
+                ]
+
+          else
+            text ""
+        , errorNote
         ]
 
 

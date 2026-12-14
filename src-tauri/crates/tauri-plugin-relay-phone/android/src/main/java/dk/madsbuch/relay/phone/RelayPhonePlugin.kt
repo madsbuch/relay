@@ -36,6 +36,11 @@ private const val ALIAS_NOTIFICATIONS = "notifications"
 private const val ALIAS_PHONE_STATE = "phoneState"
 
 @InvokeArg
+class FacebookLoginArgs {
+    var fresh: Boolean = false
+}
+
+@InvokeArg
 class SmsSimArgs {
     var id: Int = -1
 }
@@ -472,6 +477,39 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("attachments", list).put("problems", problems.joinToString("; ")))
             }
         }
+    }
+
+    /**
+     * Facebook's login page ([FacebookLoginActivity]); resolves with the session's cookies
+     * once logged in. `fresh` logs out of the old session first.
+     */
+    @Command
+    fun facebookLogin(invoke: Invoke) {
+        val args = invoke.parseArgs(FacebookLoginArgs::class.java)
+        val intent = Intent(activity, FacebookLoginActivity::class.java)
+            .putExtra(FacebookLoginActivity.EXTRA_FRESH, args.fresh)
+        try {
+            startActivityForResult(invoke, intent, "onFacebookLogin")
+        } catch (e: Exception) {
+            invoke.reject("Could not open Facebook's login page: ${e.message}")
+        }
+    }
+
+    @ActivityCallback
+    private fun onFacebookLogin(invoke: Invoke, result: ActivityResult) {
+        val cookies = result.data?.getStringExtra(FacebookLoginActivity.EXTRA_COOKIES)
+        if (result.resultCode != Activity.RESULT_OK || cookies.isNullOrEmpty()) {
+            invoke.reject("Facebook login was cancelled")
+            return
+        }
+        invoke.resolve(JSObject().put("cookies", cookies))
+    }
+
+    /** Forgets the Facebook session in Android's cookie store (after logging out). */
+    @Command
+    fun facebookForget(invoke: Invoke) {
+        FacebookLoginActivity.clearFacebookCookies()
+        invoke.resolve()
     }
 
     /** Keeps Relay awake while Signal links ([SignalLinkService]). */

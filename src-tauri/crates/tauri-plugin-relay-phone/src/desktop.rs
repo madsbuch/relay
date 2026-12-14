@@ -289,6 +289,17 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(AttachmentsResponse::default())
     }
 
+    /// Desktop has no login page: paste the cookies instead.
+    pub async fn facebook_login(&self, _fresh: bool) -> crate::Result<String> {
+        Err(crate::Error::Message(
+            "No Facebook login page on desktop: paste the facebook.com cookies instead".into(),
+        ))
+    }
+
+    pub async fn facebook_forget(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub async fn set_signal_linking(&self, _active: bool) -> crate::Result<()> {
         Ok(())
     }

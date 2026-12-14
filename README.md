@@ -176,6 +176,31 @@ Limits:
 - Unlink (Settings → WhatsApp) removes Relay from your linked devices and forgets the
   messages it logged.
 
+## Messenger (Facebook session, in progress)
+
+Relay can log Messenger by reading it the way Messenger works in a web browser. In
+Settings → Messenger, "Log in with Facebook" opens Facebook's own login page (Facebook
+handles the password, two-factor codes and security checks). Relay keeps only the
+session cookies, in its private storage, and uses them to load facebook.com/messages and
+sync the inbox. It only reads.
+
+What works so far:
+
+- Chats that aren't end-to-end encrypted (group chats, older chats): messages, yours and
+  theirs, with names. Relay checks for new ones about every 90 seconds while it runs.
+- Names of encrypted chats. Their messages need the encrypted-chat connection, which is
+  still being built.
+
+Every step is written to a connection log (without cookies or message text). "Copy
+connection log" in Settings copies it, for reporting problems.
+
+Limits:
+
+- It uses Facebook's private web interfaces, which change without notice, and Facebook's
+  terms don't allow unofficial clients: Facebook may ask you to confirm the login, or
+  restrict the account.
+- Log out in Settings to end it. Relay then forgets the session and the messages it logged.
+
 ## WhatsApp and Messenger from notifications (experiment)
 
 WhatsApp and Messenger have no API for other apps, so Relay reads their messages from
