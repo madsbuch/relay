@@ -70,7 +70,6 @@ type alias Person =
     , phones : List String
     , emails : List String
     , deviceNote : String
-    , personalNote : String
     , checkinDays : Maybe Int
     , lastTouchAt : Maybe Int
     , lastTouchChannel : String
@@ -171,6 +170,17 @@ simsDecoder =
 type Screen
     = PersonScreen String
     | ThreadScreen ThreadTarget
+    | ReminderScreen Int
+
+
+{-| The reminder page's edits, until saved.
+-}
+type alias ReminderDraft =
+    { id : Int
+    , title : String
+    , due : String
+    , confirmDelete : Bool
+    }
 
 
 {-| The in-app SMS conversation. Messages are kept oldest first.
@@ -259,6 +269,7 @@ type alias Model =
     { tab : Tab
     , selectedPersonKey : Maybe String
     , smsThread : Maybe SmsThread
+    , reminderDraft : Maybe ReminderDraft
     , backStack : List Screen
     , conversations : List Conversation
     , conversationsLoaded : Bool
@@ -281,8 +292,6 @@ type alias Model =
     , snapshot : Snapshot
     , timeline : List TimelineEvent
     , timelineLoading : Bool
-    , noteDraft : String
-    , noteDirty : Bool
     , newTag : String
     , showLogForm : Bool
     , logBody : String
@@ -322,6 +331,7 @@ init flags =
     ( { tab = MonitorTab
       , selectedPersonKey = Nothing
       , smsThread = Nothing
+      , reminderDraft = Nothing
       , backStack = []
       , conversations = []
       , conversationsLoaded = False
@@ -344,8 +354,6 @@ init flags =
       , snapshot = emptySnapshot
       , timeline = []
       , timelineLoading = False
-      , noteDraft = ""
-      , noteDirty = False
       , newTag = ""
       , showLogForm = False
       , logBody = ""
@@ -394,7 +402,6 @@ personDecoder =
         |> andMap (Decode.field "phones" (Decode.list Decode.string))
         |> andMap (Decode.field "emails" (Decode.list Decode.string))
         |> andMap (Decode.field "device_note" Decode.string)
-        |> andMap (Decode.field "personal_note" Decode.string)
         |> andMap (Decode.field "checkin_days" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_at" (Decode.nullable Decode.int))
         |> andMap (Decode.field "last_touch_channel" Decode.string)
@@ -536,8 +543,6 @@ type Msg
     | SetMessageBox String
     | MoveConversation String String
     | PickSim Int
-    | SetNoteDraft String
-    | SaveNote String
     | SetNewTag String
     | SubmitTag String
     | RemoveTag String String
@@ -551,6 +556,12 @@ type Msg
     | SetReminderDue String
     | SubmitReminder String
     | ToggleReminder Int
+    | OpenReminder Int
+    | SetDraftReminderTitle String
+    | SetDraftReminderDue String
+    | SaveReminder
+    | SetConfirmDeleteReminder Bool
+    | DeleteReminder
     | OpenNativeContact String
     | OpenNativeSms String
     | OpenNativeDialer String
@@ -595,7 +606,7 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
+            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, reminderDraft = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -610,17 +621,21 @@ update msg model =
             ( { model | search = q }, Cmd.none )
 
         OpenPerson key ->
-            case ( model.smsThread, model.backStack ) of
-                ( Just _, (PersonScreen below) :: _ ) ->
-                    if below == key then
-                        -- The person this thread was opened from: just go back to them.
+            let
+                push =
+                    showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing, reminderDraft = Nothing }
+            in
+            case model.backStack of
+                (PersonScreen below) :: _ ->
+                    if below == key && (model.smsThread /= Nothing || model.reminderDraft /= Nothing) then
+                        -- The person this thread or reminder was opened from: just go back to them.
                         goBack model
 
                     else
-                        showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
+                        push
 
                 _ ->
-                    showPerson key { model | backStack = stackWithCurrent model, smsThread = Nothing }
+                    push
 
         ClosePerson ->
             goBack model
@@ -647,20 +662,6 @@ update msg model =
             case Decode.decodeValue snapshotDecoder value of
                 Ok snap ->
                     let
-                        updatedNote =
-                            if model.noteDirty then
-                                model.noteDraft
-
-                            else
-                                case model.selectedPersonKey of
-                                    Just key ->
-                                        findPerson key snap.people
-                                            |> Maybe.map .personalNote
-                                            |> Maybe.withDefault model.noteDraft
-
-                                    Nothing ->
-                                        model.noteDraft
-
                         reloadTimelineCmd =
                             case model.selectedPersonKey of
                                 Just key ->
@@ -687,7 +688,6 @@ update msg model =
                                 , nowLocal = decodeNowLocal value model.nowLocal
                                 , loading = False
                                 , error = Nothing
-                                , noteDraft = updatedNote
                             }
                     in
                     case model.pendingLaunch of
@@ -802,19 +802,6 @@ update msg model =
         RemovePreset days ->
             ( model, Ports.removeCadencePreset days )
 
-        SetNoteDraft txt ->
-            ( { model | noteDraft = txt, noteDirty = True }, Cmd.none )
-
-        SaveNote key ->
-            let
-                payload =
-                    Encode.object
-                        [ ( "lookupKey", Encode.string key )
-                        , ( "note", Encode.string model.noteDraft )
-                        ]
-            in
-            ( { model | noteDirty = False }, Ports.saveNote payload )
-
         SetNewTag txt ->
             ( { model | newTag = txt }, Cmd.none )
 
@@ -913,6 +900,63 @@ update msg model =
 
         ToggleReminder id ->
             ( model, Ports.toggleReminder id )
+
+        OpenReminder id ->
+            case findReminder id model.snapshot.reminders of
+                Just r ->
+                    ( { model
+                        | backStack = stackWithCurrent model
+                        , smsThread = Nothing
+                        , reminderDraft = Just (draftFor r)
+                      }
+                    , Cmd.none
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SetDraftReminderTitle t ->
+            ( { model | reminderDraft = Maybe.map (\d -> { d | title = t }) model.reminderDraft }, Cmd.none )
+
+        SetDraftReminderDue d ->
+            ( { model | reminderDraft = Maybe.map (\draft -> { draft | due = d }) model.reminderDraft }, Cmd.none )
+
+        SaveReminder ->
+            case model.reminderDraft of
+                Just draft ->
+                    if canSaveReminder draft then
+                        goBack model
+                            |> Tuple.mapSecond
+                                (\cmd ->
+                                    Cmd.batch
+                                        [ cmd
+                                        , Ports.updateReminder
+                                            (Encode.object
+                                                [ ( "id", Encode.int draft.id )
+                                                , ( "title", Encode.string (String.trim draft.title) )
+                                                , ( "due_at", Encode.string (String.trim draft.due) )
+                                                ]
+                                            )
+                                        ]
+                                )
+
+                    else
+                        ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SetConfirmDeleteReminder on ->
+            ( { model | reminderDraft = Maybe.map (\d -> { d | confirmDelete = on }) model.reminderDraft }, Cmd.none )
+
+        DeleteReminder ->
+            case model.reminderDraft of
+                Just draft ->
+                    goBack model
+                        |> Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, Ports.deleteReminder draft.id ])
+
+                Nothing ->
+                    ( model, Cmd.none )
 
         OpenNativeContact key ->
             ( model, Ports.openContact key )
@@ -1321,11 +1365,14 @@ navDepth model =
 
 currentScreen : Model -> Maybe Screen
 currentScreen model =
-    case model.smsThread of
-        Just thread ->
+    case ( model.smsThread, model.reminderDraft ) of
+        ( Just thread, _ ) ->
             Just (ThreadScreen thread.target)
 
-        Nothing ->
+        ( Nothing, Just draft ) ->
+            Just (ReminderScreen draft.id)
+
+        ( Nothing, Nothing ) ->
             Maybe.map PersonScreen model.selectedPersonKey
 
 
@@ -1370,19 +1417,29 @@ goBack model =
         case model.backStack of
             (PersonScreen key) :: rest ->
                 if model.selectedPersonKey == Just key then
-                    -- The person page is still loaded underneath the thread.
-                    ( { model | smsThread = Nothing, backStack = rest }, Cmd.none )
+                    -- The person page is still loaded underneath the thread or reminder.
+                    ( { model | smsThread = Nothing, reminderDraft = Nothing, backStack = rest }, Cmd.none )
 
                 else
-                    showPerson key { model | smsThread = Nothing, backStack = rest }
+                    showPerson key { model | smsThread = Nothing, reminderDraft = Nothing, backStack = rest }
 
             (ThreadScreen target) :: rest ->
                 showThread target "" { model | backStack = rest }
+
+            (ReminderScreen id) :: rest ->
+                case findReminder id model.snapshot.reminders of
+                    Just r ->
+                        ( { model | smsThread = Nothing, reminderDraft = Just (draftFor r), backStack = rest }, Cmd.none )
+
+                    Nothing ->
+                        -- Deleted since: skip past it.
+                        goBack { model | backStack = rest }
 
             [] ->
                 ( { model
                     | selectedPersonKey = Nothing
                     , smsThread = Nothing
+                    , reminderDraft = Nothing
                     , timeline = []
                     , timelineLoading = False
                   }
@@ -1405,18 +1462,10 @@ goBack model =
 
 showPerson : String -> Model -> ( Model, Cmd Msg )
 showPerson key model =
-    let
-        note =
-            findPerson key model.snapshot.people
-                |> Maybe.map .personalNote
-                |> Maybe.withDefault ""
-    in
     ( { model
         | selectedPersonKey = Just key
         , timeline = []
         , timelineLoading = True
-        , noteDraft = note
-        , noteDirty = False
         , showLogForm = False
         , logBody = ""
         , logDate = ""
@@ -1477,12 +1526,17 @@ view model =
                 viewSmsThread model thread
 
             Nothing ->
-                case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
-                    Just person ->
-                        viewPersonPage model person
+                case model.reminderDraft |> Maybe.andThen (\d -> findReminder d.id model.snapshot.reminders |> Maybe.map (Tuple.pair d)) of
+                    Just ( draft, reminder ) ->
+                        viewReminderPage model reminder draft
 
                     Nothing ->
-                        viewMainShell model
+                        case model.selectedPersonKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people) of
+                            Just person ->
+                                viewPersonPage model person
+
+                            Nothing ->
+                                viewMainShell model
         , if model.showSettings then
             viewSettingsSheet model
 
@@ -1709,7 +1763,6 @@ viewPeople model =
                                     || String.contains query (String.toLower p.displayName)
                                     || String.contains query (String.toLower p.company)
                                     || String.contains query (String.toLower p.jobTitle)
-                                    || String.contains query (String.toLower p.personalNote)
                                     || List.any (\ph -> String.contains query (String.toLower ph)) p.phones
                                     || List.any (\em -> String.contains query (String.toLower em)) p.emails
                                     || List.any (\tg -> String.contains query (String.toLower tg)) p.tags
@@ -2046,23 +2099,6 @@ viewPersonPage model person =
                 ]
             , div [ class "card section" ]
                 [ div [ class "section-header" ]
-                    [ span [ class "section-label" ] [ text "Notes" ]
-                    , if model.noteDirty then
-                        button [ class "btn-primary", onClick (SaveNote person.lookupKey) ] [ text "Save" ]
-
-                      else
-                        text ""
-                    ]
-                , textarea
-                    [ class "textarea"
-                    , placeholder "Context, preferences, things to remember…"
-                    , value model.noteDraft
-                    , onInput SetNoteDraft
-                    ]
-                    []
-                ]
-            , div [ class "card section" ]
-                [ div [ class "section-header" ]
                     [ span [ class "section-label" ] [ text "Reminders" ] ]
                 , Html.form [ class "reminder-form", onSubmit (SubmitReminder person.lookupKey) ]
                     [ input
@@ -2317,7 +2353,8 @@ openThread target draft model =
 showThread : ThreadTarget -> String -> Model -> ( Model, Cmd Msg )
 showThread target draft model =
     ( { model
-        | smsThread =
+        | reminderDraft = Nothing
+        , smsThread =
             Just
                 { target = target
                 , messages = []
@@ -2368,6 +2405,7 @@ openLaunch launch model =
                 | tab = MessagesTab
                 , selectedPersonKey = Nothing
                 , smsThread = Nothing
+                , reminderDraft = Nothing
                 , backStack = []
                 , newMessageTo = Nothing
                 , shareDraft = Nothing
@@ -3303,16 +3341,8 @@ viewReminderRow model linkToPerson r =
     let
         ( dueText, dueClass ) =
             reminderDueLabel model r
-
-        open =
-            case ( linkToPerson, r.lookupKey ) of
-                ( True, Just key ) ->
-                    [ class "card card-interactive reminder-row", onClick (OpenPerson key) ]
-
-                _ ->
-                    [ class "card reminder-row" ]
     in
-    div open
+    div [ class "card card-interactive reminder-row", onClick (OpenReminder r.id) ]
         [ button
             [ class
                 (if r.completed then
@@ -3359,6 +3389,140 @@ viewReminderRow model linkToPerson r =
                 ]
             ]
         ]
+
+
+{-| A reminder's own page, opened from any reminder row: change what it says and
+when it's due, tick it off, or delete it.
+-}
+viewReminderPage : Model -> Reminder -> ReminderDraft -> Html Msg
+viewReminderPage model r draft =
+    let
+        ( dueText, dueClass ) =
+            reminderDueLabel model r
+
+        person =
+            r.lookupKey |> Maybe.andThen (\k -> findPerson k model.snapshot.people)
+
+        changed =
+            String.trim draft.title /= r.title || String.trim draft.due /= r.dueAt
+
+        -- An overdue reminder can keep its day; otherwise, today or later.
+        earliest =
+            if isIsoDate r.dueAt && r.dueAt < todayIso model then
+                r.dueAt
+
+            else
+                todayIso model
+    in
+    div [ class "shell" ]
+        [ header [ class "topbar" ]
+            [ div [ class "topbar-row" ]
+                [ button [ class "btn-secondary", onClick (NavigateBack 1) ] [ text "← Back" ]
+                , div [ class "topbar-actions" ]
+                    [ button
+                        [ class "btn-primary"
+                        , onClick SaveReminder
+                        , disabled (not changed || not (canSaveReminder draft))
+                        ]
+                        [ text "Save" ]
+                    ]
+                ]
+            ]
+        , viewError model.error
+        , main_ [ class "scroll-body", scrollKey ("reminder:" ++ String.fromInt r.id) ]
+            [ Html.form [ class "card section reminder-form", onSubmit SaveReminder ]
+                [ div [ class "section-header" ]
+                    [ span [ class "section-label" ] [ text "Reminder" ]
+                    , if r.completed then
+                        span [ class "reminder-due" ] [ text "Done" ]
+
+                      else
+                        span [ class dueClass ] [ text dueText ]
+                    ]
+                , label [ class "field" ]
+                    [ text "What"
+                    , input
+                        [ type_ "text"
+                        , class "input"
+                        , placeholder "Follow up on…"
+                        , value draft.title
+                        , onInput SetDraftReminderTitle
+                        ]
+                        []
+                    ]
+                , label [ class "field" ]
+                    [ text "Due"
+                    , input
+                        [ type_ "date"
+                        , class "input reminder-date"
+                        , value draft.due
+                        , Html.Attributes.min earliest
+                        , required True
+                        , onInput SetDraftReminderDue
+                        ]
+                        []
+                    ]
+                ]
+            , case person of
+                Just someone ->
+                    div [ class "section" ]
+                        [ div [ class "section-header" ]
+                            [ span [ class "section-label" ] [ text "About" ] ]
+                        , viewPersonRow model someone
+                        ]
+
+                Nothing ->
+                    text ""
+            , if draft.confirmDelete then
+                div [ class "card section" ]
+                    [ p [ class "person-sub wrap" ] [ text "Delete this reminder? This can't be undone." ]
+                    , div [ class "topbar-row" ]
+                        [ button [ class "link-btn", onClick (SetConfirmDeleteReminder False) ] [ text "Keep" ]
+                        , button [ class "btn-primary", onClick DeleteReminder ] [ text "Delete" ]
+                        ]
+                    ]
+
+              else
+                div [ class "topbar-row" ]
+                    [ button [ class "btn-secondary", onClick (ToggleReminder r.id) ]
+                        [ text
+                            (if r.completed then
+                                "Mark not done"
+
+                             else
+                                "✓ Mark done"
+                            )
+                        ]
+                    , button [ class "link-btn", onClick (SetConfirmDeleteReminder True) ] [ text "Delete reminder" ]
+                    ]
+            ]
+        ]
+
+
+findReminder : Int -> List Reminder -> Maybe Reminder
+findReminder id reminders =
+    List.head (List.filter (\r -> r.id == id) reminders)
+
+
+draftFor : Reminder -> ReminderDraft
+draftFor r =
+    { id = r.id
+    , title = r.title
+    , due =
+        if isIsoDate r.dueAt then
+            r.dueAt
+
+        else
+            ""
+    , confirmDelete = False
+    }
+
+
+{-| A reminder needs words and a day.
+-}
+canSaveReminder : ReminderDraft -> Bool
+canSaveReminder draft =
+    not (String.isEmpty (String.trim draft.title)) && isIsoDate (String.trim draft.due)
 
 
 {-| Dated reminders first, soonest first; undated ones (from before dates were required) last.

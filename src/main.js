@@ -431,10 +431,6 @@ app.ports.removeCadencePreset.subscribe((days) => {
   callSnapshot("remove_cadence_preset", { days });
 });
 
-app.ports.saveNote.subscribe(({ lookupKey, note }) => {
-  callSnapshot("save_note", { lookupKey, note });
-});
-
 app.ports.addTag.subscribe(({ lookupKey, tag }) => {
   callSnapshot("add_tag", { lookupKey, tag });
 });
@@ -455,6 +451,14 @@ app.ports.createReminder.subscribe((input) => {
 
 app.ports.toggleReminder.subscribe((id) => {
   callSnapshot("toggle_reminder", { id });
+});
+
+app.ports.updateReminder.subscribe((input) => {
+  callSnapshot("update_reminder", { input });
+});
+
+app.ports.deleteReminder.subscribe((id) => {
+  callSnapshot("delete_reminder", { id });
 });
 
 app.ports.openContact.subscribe((lookupKey) => {

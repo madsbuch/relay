@@ -11,7 +11,7 @@ use tauri_plugin_relay_phone::models::{ChannelEvent, DeviceContact, PermissionSt
 use crate::models::{
     AppSnapshotDto, CreateReminderInput, LogTouchpointInput, NewPersonRow, NewReminderRow,
     NewTagRow, NewTouchpointRow, PersonRow, PersonSummaryDto, PersonTagRow, ReminderDto,
-    ReminderRow, TagRow, TimelineEventDto, TouchpointRow,
+    ReminderRow, TagRow, TimelineEventDto, TouchpointRow, UpdateReminderInput,
 };
 use crate::schema::{
     cadence_presets, people, person_tags, reminders, sms_read_marks, tags, touchpoints,
@@ -529,6 +529,9 @@ pub fn remove_cadence_preset(conn: &mut SqliteConnection, days: i32) -> DbResult
     Ok(())
 }
 
+/// The person page no longer edits notes (the log is used instead); the column stays,
+/// and moves along with the person when Android renames a contact's key.
+#[cfg(test)]
 pub fn save_note(conn: &mut SqliteConnection, lookup_key: &str, note: &str) -> DbResult<()> {
     diesel::update(people::table.find(lookup_key))
         .set(people::personal_note.eq(note.trim()))
@@ -675,6 +678,32 @@ fn is_iso_date(s: &str) -> bool {
     }
     let (month, day): (u32, u32) = (parts[1].parse().unwrap_or(0), parts[2].parse().unwrap_or(0));
     (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+pub fn update_reminder(conn: &mut SqliteConnection, input: &UpdateReminderInput) -> DbResult<()> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err("Reminder text cannot be empty.".into());
+    }
+    let due_at = input.due_at.trim();
+    if !is_iso_date(due_at) {
+        return Err("A reminder needs a due date.".into());
+    }
+    let changed = diesel::update(reminders::table.find(input.id))
+        .set((reminders::title.eq(title), reminders::due_at.eq(due_at)))
+        .execute(conn)
+        .map_err(err)?;
+    if changed == 0 {
+        return Err("That reminder no longer exists.".into());
+    }
+    Ok(())
+}
+
+pub fn delete_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
+    diesel::delete(reminders::table.find(id))
+        .execute(conn)
+        .map_err(err)?;
+    Ok(())
 }
 
 pub fn toggle_reminder(conn: &mut SqliteConnection, id: i32) -> DbResult<()> {
@@ -848,6 +877,41 @@ mod tests {
         assert_eq!(snap.people[0].personal_note, "Prefers morning coffee");
         assert_eq!(snap.reminders.len(), 1);
         assert_eq!(snap.reminders[0].person_name, "Freja Lindholm");
+
+        // A reminder can be reworded and moved to another day, but not emptied or undated.
+        let id = snap.reminders[0].id;
+        for (title, due_at) in [("", "2026-12-24"), ("Ask about the trip", "soon")] {
+            let changed = update_reminder(
+                &mut conn,
+                &UpdateReminderInput { id, title: title.into(), due_at: due_at.into() },
+            );
+            assert!(changed.is_err(), "accepted {title:?} due {due_at:?}");
+        }
+        update_reminder(
+            &mut conn,
+            &UpdateReminderInput { id, title: " Ask about the trip ".into(), due_at: "2026-12-24".into() },
+        )
+        .expect("update reminder");
+        assert!(update_reminder(
+            &mut conn,
+            &UpdateReminderInput { id: id + 1000, title: "Gone".into(), due_at: "2026-12-24".into() },
+        )
+        .is_err());
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
+        assert_eq!(snap.reminders[0].title, "Ask about the trip");
+        assert_eq!(snap.reminders[0].due_at, "2026-12-24");
+
+        create_reminder(
+            &mut conn,
+            &CreateReminderInput { lookup_key: Some("k1".into()), title: "Scratch".into(), due_at: "2026-12-30".into() },
+        )
+        .expect("second reminder");
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
+        let scratch = snap.reminders.iter().find(|r| r.title == "Scratch").expect("scratch").id;
+        delete_reminder(&mut conn, scratch).expect("delete reminder");
+        let snap = load_snapshot(&mut conn, PermissionStatus::default()).expect("reload");
+        assert_eq!(snap.reminders.len(), 1);
+        assert_eq!(snap.reminders[0].id, id);
 
         log_touchpoint(
             &mut conn,

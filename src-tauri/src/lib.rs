@@ -15,7 +15,7 @@ use crate::signal::{Signal, SignalStatus};
 
 use crate::models::{
     AppSnapshotDto, ConversationDto, CreateReminderInput, LaunchRequestDto, LogTouchpointInput,
-    SmsMessageDto, SmsThreadDto, TimelineEventDto,
+    SmsMessageDto, SmsThreadDto, TimelineEventDto, UpdateReminderInput,
 };
 
 /// How many SMS messages the in-app thread reader loads per page.
@@ -558,22 +558,6 @@ async fn remove_cadence_preset(
 }
 
 #[tauri::command]
-async fn save_note(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    lookup_key: String,
-    note: String,
-) -> Result<AppSnapshotDto, String> {
-    {
-        let mut conn = lock_db(&state)?;
-        db::save_note(&mut conn, &lookup_key, &note)?;
-    }
-    let perms = app.relay_phone().permissions().await.unwrap_or_default();
-    let mut conn = lock_db(&state)?;
-    db::load_snapshot(&mut conn, perms)
-}
-
-#[tauri::command]
 async fn add_tag(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -629,6 +613,36 @@ async fn create_reminder(
     {
         let mut conn = lock_db(&state)?;
         db::create_reminder(&mut conn, &input)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn update_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateReminderInput,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::update_reminder(&mut conn, &input)?;
+    }
+    let perms = app.relay_phone().permissions().await.unwrap_or_default();
+    let mut conn = lock_db(&state)?;
+    db::load_snapshot(&mut conn, perms)
+}
+
+#[tauri::command]
+async fn delete_reminder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i32,
+) -> Result<AppSnapshotDto, String> {
+    {
+        let mut conn = lock_db(&state)?;
+        db::delete_reminder(&mut conn, id)?;
     }
     let perms = app.relay_phone().permissions().await.unwrap_or_default();
     let mut conn = lock_db(&state)?;
@@ -743,11 +757,12 @@ pub fn run() {
             set_checkin,
             add_cadence_preset,
             remove_cadence_preset,
-            save_note,
             add_tag,
             remove_tag,
             log_touchpoint,
             create_reminder,
+            update_reminder,
+            delete_reminder,
             toggle_reminder,
             open_contact,
             set_system_bars,
