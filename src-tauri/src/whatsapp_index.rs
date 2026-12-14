@@ -211,6 +211,28 @@ pub fn mark_chat_read(conn: &mut SqliteConnection, key: &str) -> DbResult<bool> 
     Ok(n > 0)
 }
 
+/// You read the chat on another of your devices, up to these messages: they and every
+/// earlier message are read. When Relay holds none of them (yet), everything sent up to
+/// `read_at`, when you read them, is.
+pub fn mark_read_through(conn: &mut SqliteConnection, key: &str, msg_ids: &[&str], read_at: i64) -> DbResult<bool> {
+    let newest: Option<i64> = whatsapp_messages::table
+        .filter(whatsapp_messages::chat_key.eq(key))
+        .filter(whatsapp_messages::msg_id.eq_any(msg_ids))
+        .select(diesel::dsl::max(whatsapp_messages::sent_at))
+        .first(conn)
+        .map_err(err)?;
+    let n = diesel::update(
+        whatsapp_messages::table
+            .filter(whatsapp_messages::chat_key.eq(key))
+            .filter(whatsapp_messages::read.eq(0))
+            .filter(whatsapp_messages::sent_at.le(newest.unwrap_or(read_at))),
+    )
+    .set(whatsapp_messages::read.eq(1))
+    .execute(conn)
+    .map_err(err)?;
+    Ok(n > 0)
+}
+
 /// Forget everything WhatsApp (after unlinking).
 pub fn clear(conn: &mut SqliteConnection) -> DbResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|tx| {
@@ -532,6 +554,33 @@ mod tests {
         assert_eq!(phone_for_chat(&mut conn, &numbered).unwrap(), "+4540000002");
         // Learning it again moves nothing.
         assert!(!learn_lid(&mut conn, "998877", "4540000002").unwrap());
+    }
+
+    #[test]
+    fn reads_on_your_phone_mark_the_chat_read_up_to_where_you_read() {
+        let mut conn = db::open_in_memory().unwrap();
+        let chat = number_key("4520418812");
+        let other = number_key("4511111111");
+        let them = "4520418812@s.whatsapp.net";
+        for (id, at) in [("M1", 1_000), ("M2", 2_000), ("M3", 3_000), ("M4", 4_000)] {
+            insert_message(&mut conn, &msg(&chat, id, them, false, at, "hi")).unwrap();
+        }
+        insert_message(&mut conn, &msg(&other, "O1", "4511111111@s.whatsapp.net", false, 1_000, "yo")).unwrap();
+        let unread = |conn: &mut SqliteConnection, key: &str| {
+            conversations(conn, 10).unwrap().into_iter().find(|c| c.thread_key == key).unwrap().unread
+        };
+
+        // Read up to M2 (the receipt names the newest you saw): M1 and M2 are read.
+        assert!(mark_read_through(&mut conn, &chat, &["M2", "M1"], 9_000).unwrap());
+        assert_eq!(unread(&mut conn, &chat), 2);
+        // Other chats are untouched.
+        assert_eq!(unread(&mut conn, &other), 1);
+        // Ids Relay doesn't hold: everything sent before the read is read.
+        assert!(mark_read_through(&mut conn, &chat, &["UNKNOWN"], 3_500).unwrap());
+        assert_eq!(unread(&mut conn, &chat), 1);
+        assert!(!mark_read_through(&mut conn, &chat, &["M3"], 9_000).unwrap(), "already read");
+        assert!(mark_read_through(&mut conn, &chat, &["M4"], 9_000).unwrap());
+        assert_eq!(unread(&mut conn, &chat), 0);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use tauri::{AppHandle, Manager as _};
 use tokio::sync::{mpsc, oneshot};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust_sqlite_storage::SqliteStore;
 
@@ -380,6 +381,19 @@ impl Shared {
                         if self.db(|c| index::mark_chat_read(c, &chat)).unwrap_or(false) {
                             notify_ui(&self.app);
                         }
+                    }
+                }
+            }
+            // You read (or played) messages on your phone or another linked device. The
+            // client files these under the chat they were read in; `is_from_me` marks the
+            // ones it could, so a read is never filed under a chat with yourself.
+            Event::Receipt(r)
+                if r.source.is_from_me && matches!(r.r#type, ReceiptType::ReadSelf | ReceiptType::PlayedSelf) =>
+            {
+                if let Some((chat, _)) = self.chat_key(client, &r.source.chat, None).await {
+                    let ids: Vec<&str> = r.message_ids.iter().map(|id| id.as_str()).collect();
+                    if self.db(|c| index::mark_read_through(c, &chat, &ids, r.timestamp.as_millis())).unwrap_or(false) {
+                        notify_ui(&self.app);
                     }
                 }
             }
