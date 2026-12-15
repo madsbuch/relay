@@ -40,6 +40,7 @@ type Tab
     = MonitorTab
     | MessagesTab
     | PeopleTab
+    | OperatorTab
 
 
 type PeopleFilter
@@ -923,7 +924,7 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         SelectTab tab ->
-            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, reminderDraft = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing }
+            ( { model | channelMenuOpen = False, tab = tab, selectedPersonKey = Nothing, smsThread = Nothing, reminderDraft = Nothing, backStack = [], newMessageTo = Nothing, shareDraft = Nothing, operatorShowHistory = False }
             , if tab == MessagesTab then
                 Ports.loadConversations ()
 
@@ -2008,6 +2009,7 @@ navDepth model =
                     0
     in
     count (model.tab /= MonitorTab)
+        + count (model.tab == OperatorTab && model.operatorShowHistory)
         + count (model.newMessageTo /= Nothing)
         + screens
         + count model.showSettings
@@ -2107,6 +2109,9 @@ goBack model =
 
     else if model.newMessageTo /= Nothing then
         closeNewMessage model
+
+    else if model.tab == OperatorTab && model.operatorShowHistory then
+        ( { model | operatorShowHistory = False }, Cmd.none )
 
     else if model.tab /= MonitorTab then
         update (SelectTab MonitorTab) model
@@ -2289,17 +2294,18 @@ viewMainShell model =
                 text ""
             ]
         , viewError model.error
-        , main_ [ class "scroll-body", scrollKey (tabScrollKey model.tab) ]
-            [ case model.tab of
-                MonitorTab ->
-                    viewMonitor model
+        , case model.tab of
+            MonitorTab ->
+                main_ [ class "scroll-body", scrollKey (tabScrollKey model.tab) ] [ viewMonitor model ]
 
-                MessagesTab ->
-                    viewMessages model
+            MessagesTab ->
+                main_ [ class "scroll-body", scrollKey (tabScrollKey model.tab) ] [ viewMessages model ]
 
-                PeopleTab ->
-                    viewPeople model
-            ]
+            PeopleTab ->
+                main_ [ class "scroll-body", scrollKey (tabScrollKey model.tab) ] [ viewPeople model ]
+
+            OperatorTab ->
+                div [ class "operator-page" ] (viewOperator model)
         , viewDock model
         ]
 
@@ -2317,10 +2323,11 @@ viewError maybeErr =
                 ]
 
 
-{-| The operator: a line to write what happened or what you want to know, and the
-exchange so far. What it changed in Relay is listed under its answer, each with an undo.
+{-| The operator's tab: the conversation fills the page, newest at the bottom, with the
+line to write in under it. What it changed in Relay is listed under its answer, each with
+an undo. "Conversations" swaps the page for the saved ones; back returns to the current one.
 -}
-viewOperator : Model -> Html Msg
+viewOperator : Model -> List (Html Msg)
 viewOperator model =
     let
         viewAction action =
@@ -2345,104 +2352,130 @@ viewOperator model =
                  )
                     ++ List.map viewAction entry.actions
                 )
+
+        example line =
+            button [ type_ "button", class "suggest-row", onClick (SetOperatorDraft line) ] [ text line ]
+
+        toolbar =
+            div [ class "operator-toolbar" ]
+                [ span [ class "section-label" ]
+                    [ text
+                        (if model.operatorShowHistory then
+                            "Conversations"
+
+                         else if model.operatorConversation == Nothing && List.isEmpty model.operatorLog then
+                            "New conversation"
+
+                         else
+                            "Conversation"
+                        )
+                    ]
+                , div [ class "operator-tools" ]
+                    [ if List.isEmpty model.operatorConversations then
+                        text ""
+
+                      else
+                        button [ type_ "button", class "operator-link", onClick ToggleOperatorHistory ]
+                            [ text
+                                (if model.operatorShowHistory then
+                                    "Back to conversation"
+
+                                 else
+                                    "Conversations · " ++ String.fromInt (List.length model.operatorConversations)
+                                )
+                            ]
+                    , if List.isEmpty model.operatorLog || model.operatorShowHistory then
+                        text ""
+
+                      else
+                        button
+                            [ type_ "button"
+                            , class "operator-link"
+                            , onClick NewOperatorConversation
+                            , disabled model.operatorBusy
+                            ]
+                            [ text "New" ]
+                    ]
+                ]
     in
     if not model.operatorConfigured then
-        div [ class "card operator-setup" ]
-            [ div [ class "name-with-info" ]
-                [ p [ class "banner-warn-title" ] [ text "Operator" ]
-                , infoTip "Write \"chatted with Mona yesterday\" and it's logged. Ask about your relations, set reminders. Needs an OpenRouter API key."
+        [ main_ [ class "scroll-body", scrollKey (tabScrollKey OperatorTab) ]
+            [ div [ class "card operator-setup" ]
+                [ div [ class "name-with-info" ]
+                    [ p [ class "banner-warn-title" ] [ text "Set up the operator" ]
+                    , infoTip "Write \"chatted with Mona yesterday\" and it's logged. Ask about your relations, set reminders. Needs an OpenRouter API key."
+                    ]
+                , button [ class "btn-primary", onClick (OpenSettingsAt OperatorPage) ] [ text "Set up" ]
                 ]
-            , button [ class "btn-secondary", onClick (OpenSettingsAt OperatorPage) ] [ text "Set up" ]
             ]
+        ]
+
+    else if model.operatorShowHistory then
+        [ toolbar
+        , main_ [ class "scroll-body", scrollKey "operator:conversations" ]
+            [ div [ class "card-list" ]
+                (List.map
+                    (\c ->
+                        button
+                            [ type_ "button"
+                            , classList
+                                [ ( "operator-conversation", True )
+                                , ( "current", model.operatorConversation == Just c.id )
+                                ]
+                            , onClick (OpenOperatorConversation c.id)
+                            ]
+                            [ span [ class "operator-conversation-title" ] [ text c.title ]
+                            , span [ class "operator-conversation-when mono" ] [ text (dayLabel model.nowLocal c.atLocal) ]
+                            ]
+                    )
+                    model.operatorConversations
+                )
+            ]
+        ]
 
     else
-        div [ class "operator" ]
-            [ if List.isEmpty model.operatorConversations && List.isEmpty model.operatorLog then
-                text ""
-
-              else
-                div [ class "section-header" ]
-                    [ span [ class "section-label" ] [ text "Operator" ]
-                    , div [ class "operator-tools" ]
-                        [ if List.isEmpty model.operatorConversations then
-                            text ""
-
-                          else
-                            button [ type_ "button", class "operator-link", onClick ToggleOperatorHistory ]
-                                [ text
-                                    (if model.operatorShowHistory then
-                                        "Hide conversations"
-
-                                     else
-                                        "Conversations · " ++ String.fromInt (List.length model.operatorConversations)
-                                    )
-                                ]
-                        , if List.isEmpty model.operatorLog then
-                            text ""
-
-                          else
-                            button
-                                [ type_ "button"
-                                , class "operator-link"
-                                , onClick NewOperatorConversation
-                                , disabled model.operatorBusy
-                                ]
-                                [ text "New" ]
-                        ]
+        [ toolbar
+        , main_ [ class "operator-scroll", scrollKey (tabScrollKey OperatorTab) ]
+            -- Newest first in the DOM; the list runs bottom-up, so it opens at the bottom.
+            (if List.isEmpty model.operatorLog then
+                [ div [ class "operator-intro" ]
+                    [ p [ class "operator-intro-text" ] [ text "Tell it what happened, ask about your people, or have it remind you." ]
+                    , example "Chatted with Mona yesterday on WhatsApp"
+                    , example "Who haven't I spoken to in three months?"
+                    , example "Remind me Friday at 15 to call Kim"
                     ]
-            , if model.operatorShowHistory then
-                div [ class "card-list" ]
-                    (List.map
-                        (\c ->
-                            button
-                                [ type_ "button"
-                                , classList
-                                    [ ( "operator-conversation", True )
-                                    , ( "current", model.operatorConversation == Just c.id )
-                                    ]
-                                , onClick (OpenOperatorConversation c.id)
-                                ]
-                                [ span [ class "operator-conversation-title" ] [ text c.title ]
-                                , span [ class "operator-conversation-when mono" ] [ text (dayLabel model.nowLocal c.atLocal) ]
-                                ]
-                        )
-                        model.operatorConversations
-                    )
+                ]
 
-              else
-                text ""
-            , if List.isEmpty model.operatorLog then
-                text ""
+             else
+                (if model.operatorBusy then
+                    div [ class "operator-entry operator" ] [ p [ class "operator-text waiting" ] [ text "…" ] ]
 
-              else
-                div [ class "operator-log" ]
-                    (List.map viewEntry model.operatorLog
-                        ++ [ if model.operatorBusy then
-                                div [ class "operator-entry operator" ] [ p [ class "operator-text waiting" ] [ text "…" ] ]
-
-                             else
-                                text ""
-                           ]
-                    )
-            , Html.form [ class "inline-form", onSubmit SubmitOperator ]
-                [ input
-                    [ type_ "text"
-                    , class "input"
-                    , placeholder "Tell the operator: chatted with Mona yesterday…"
+                 else
+                    text ""
+                )
+                    :: List.reverse (List.map viewEntry model.operatorLog)
+            )
+        , footer [ class "operator-footer" ]
+            [ Html.form [ class "composer", onSubmit SubmitOperator ]
+                [ textarea
+                    [ class "composer-input"
+                    , placeholder "Tell the operator…"
                     , value model.operatorDraft
                     , onInput SetOperatorDraft
-                    , attribute "enterkeyhint" "send"
+                    , rows (composerRows model.operatorDraft)
                     , attribute "autocapitalize" "sentences"
+                    , spellcheck True
                     ]
                     []
                 , button
                     [ type_ "submit"
-                    , class "btn-primary"
+                    , class "btn-primary composer-send"
                     , disabled (model.operatorBusy || String.isEmpty (String.trim model.operatorDraft))
                     ]
                     [ text "Send" ]
                 ]
             ]
+        ]
 
 
 viewMonitor : Model -> Html Msg
@@ -2466,8 +2499,7 @@ viewMonitor model =
                 |> List.take 20
     in
     div [ class "section" ]
-        [ viewOperator model
-        , if not perms.contacts then
+        [ if not perms.contacts then
             div [ class "banner-warn" ]
                 [ div [ class "name-with-info" ]
                     [ p [ class "banner-warn-title" ] [ text "Connect your contact book" ]
@@ -2686,6 +2718,9 @@ tabScrollKey tab =
 
         PeopleTab ->
             "tab:people"
+
+        OperatorTab ->
+            "tab:operator"
 
 
 viewPersonPage : Model -> Person -> Html Msg
@@ -4766,7 +4801,7 @@ viewDock model =
         unread =
             model.conversations |> List.filter (\c -> c.category == "people") |> List.map .unread |> List.sum
 
-        tabButton tab label badge =
+        tabButton tab icon label badge =
             button
                 [ class
                     (if model.tab == tab then
@@ -4776,8 +4811,10 @@ viewDock model =
                         "dock-btn"
                     )
                 , onClick (SelectTab tab)
+                , attribute "aria-label" label
                 ]
-                [ span [ class "dock-label" ] [ text label ]
+                [ span [ class ("dock-icon dock-icon-" ++ icon), attribute "aria-hidden" "true" ] []
+                , span [ class "dock-label" ] [ text label ]
                 , if badge > 0 then
                     span [ class "dock-badge mono" ]
                         [ text
@@ -4795,9 +4832,10 @@ viewDock model =
     in
     nav [ class "dock" ]
         [ div [ class "dock-inner" ]
-            [ tabButton MonitorTab "Monitor" 0
-            , tabButton MessagesTab "Messages" unread
-            , tabButton PeopleTab "People" 0
+            [ tabButton MonitorTab "monitor" "Monitor" 0
+            , tabButton MessagesTab "messages" "Messages" unread
+            , tabButton PeopleTab "people" "People" 0
+            , tabButton OperatorTab "operator" "Operator" 0
             ]
         ]
 
@@ -5720,7 +5758,7 @@ viewOperatorSettings model =
             findModel model model.operatorModel
     in
     [ labelWithInfo "Model"
-        "The operator on Monitor logs, looks up and reminds from what you write. It asks a model through OpenRouter with your own API key. What you write to it and what it looks up (names, tags, dates, counts, your logged notes) is sent there; the text of your messages is not."
+        "The operator (its own tab) logs, looks up and reminds from what you write. It asks a model through OpenRouter with your own API key. What you write to it and what it looks up (names, tags, dates, counts, your logged notes) is sent there; the text of your messages is not."
     , button [ type_ "button", class "card settings-pick", onClick (OpenSettingsPage ModelPickerPage) ]
         [ div [ class "person-info" ]
             [ div [ class "person-name" ] [ text (modelShortName model model.operatorModel) ]
