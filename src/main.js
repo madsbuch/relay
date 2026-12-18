@@ -316,6 +316,63 @@ app.ports.openDefaultAppsSettings.subscribe(() => {
   callVoid("open_default_apps_settings");
 });
 
+// Mass texts: the operator's model writes one message per person, a few at a time.
+const DRAFTS_AT_ONCE = 3;
+let draftBatch = null;
+let draftQueue = [];
+let draftsRunning = 0;
+app.ports.draftMessages.subscribe(({ batch, purpose, channel, people }) => {
+  if (batch !== draftBatch) {
+    draftBatch = batch;
+    draftQueue = [];
+  }
+  for (const lookupKey of people) draftQueue.push({ batch, purpose, channel, lookupKey });
+  pumpDrafts();
+});
+
+function pumpDrafts() {
+  while (draftsRunning < DRAFTS_AT_ONCE && draftQueue.length > 0) {
+    const job = draftQueue.shift();
+    draftsRunning += 1;
+    invoke("draft_message", {
+      lookupKey: job.lookupKey,
+      purpose: job.purpose,
+      channel: job.channel,
+      nowMs: Date.now(),
+      offsetMinutes: -new Date().getTimezoneOffset(),
+    })
+      .then((text) => app.ports.onDraft.send({ batch: job.batch, lookup_key: job.lookupKey, text }))
+      .catch((err) => app.ports.onDraft.send({ batch: job.batch, lookup_key: job.lookupKey, error: errorText(err) }))
+      .finally(() => {
+        draftsRunning -= 1;
+        if (draftsRunning === 0 && draftQueue.length === 0) refreshOperatorSettings();
+        pumpDrafts();
+      });
+  }
+}
+
+app.ports.openWithMessage.subscribe(
+  async ({ requestKey, channel, phone, email, threadKey, text, subject, copy }) => {
+    try {
+      if (copy) await navigator.clipboard.writeText(text);
+      if (channel === "whatsapp") {
+        await invoke("open_chat", { channel, threadKey: "", phone, text });
+      } else if (channel === "signal") {
+        await invoke("open_signal_chat", { threadKey });
+      } else if (channel === "messenger") {
+        await invoke("open_chat", { channel, threadKey, phone: null, text: null });
+      } else if (channel === "email") {
+        await invoke("open_email", { email, subject, body: text });
+      } else {
+        await invoke("open_sms", { phone, body: text });
+      }
+      app.ports.onSmsSent.send({ request_key: requestKey, ok: true });
+    } catch (err) {
+      app.ports.onSmsSent.send({ request_key: requestKey, ok: false, error: errorText(err) });
+    }
+  },
+);
+
 app.ports.openChat.subscribe(({ channel, threadKey, phone }) => {
   invoke("open_chat", { channel, threadKey, phone: phone || null }).catch((err) => app.ports.onError.send(errorText(err)));
 });
@@ -684,7 +741,7 @@ app.ports.openDialer.subscribe((phone) => {
 });
 
 app.ports.openEmail.subscribe((email) => {
-  callVoid("open_email", { email });
+  callVoid("open_email", { email, subject: null, body: null });
 });
 
 app.ports.setTheme.subscribe((pref) => {

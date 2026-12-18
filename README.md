@@ -98,6 +98,31 @@ tags, cadences, dates, counts and the notes of logged touchpoints. Message texts
 the history tool counts messages and drops their bodies before anything leaves the phone.
 The tools and the conversation loop are in `src-tauri/src/agent.rs`.
 
+## Mass texts
+
+People tab → **Mass text** (it starts from the tag you're filtering by). Pick one or more
+tags, say what the message should do ("wish them a merry Christmas", "invite them to my
+birthday on the 10th") and the channel, then **Write**. The operator's model writes one
+message for each person with any of the tags, a few at a time, each fitted to the person.
+Nothing is sent by itself: each message has **Edit** and a send button, tapped one by one.
+
+How each channel sends:
+
+- **SMS**: Relay sends the text (or opens it in the SMS app, when Relay can't send texts).
+- **WhatsApp**: opens the chat with the message written (`wa.me/<number>?text=`); tap send there.
+- **Signal** and **Messenger**: their apps can't take a message from another app, so Relay
+  copies it and opens the chat, and you paste it.
+- **Email**: opens the mail app with subject and body; the model writes the subject as the
+  first line, `Subject: …`.
+
+People who can't get messages on the channel (no number, not on Signal, no email…) are
+listed with the reason and not written for. Written messages stay while Relay runs, so the
+page can be closed and opened again. It uses the operator's key and model, and its cost
+counts in the operator's usage. What leaves the phone, per person: the purpose, the
+channel, and their name, company, job title, tags, the note on their contact card, when
+and on which channel you were last in touch, and the notes of their last three logged
+touchpoints. Message texts don't. The drafting is in `src-tauri/src/drafts.rs`.
+
 ## Signal
 
 Relay links to Signal as a secondary device of your phone, like Signal Desktop

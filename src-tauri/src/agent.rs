@@ -46,15 +46,15 @@ impl Clock {
         ms + self.offset_minutes * 60_000
     }
 
-    fn day(&self, ms: i64) -> i64 {
+    pub(crate) fn day(&self, ms: i64) -> i64 {
         self.local(ms).div_euclid(DAY_MS)
     }
 
-    fn today(&self) -> i64 {
+    pub(crate) fn today(&self) -> i64 {
         self.day(self.now_ms)
     }
 
-    fn date(&self, ms: i64) -> String {
+    pub(crate) fn date(&self, ms: i64) -> String {
         iso_date(self.day(ms))
     }
 
@@ -65,7 +65,7 @@ impl Clock {
 }
 
 /// Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -86,7 +86,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-fn iso_date(days: i64) -> String {
+pub(crate) fn iso_date(days: i64) -> String {
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -112,7 +112,7 @@ fn parse_time(s: &str) -> Result<i64, String> {
 
 const WEEKDAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
 
-fn weekday(day: i64) -> &'static str {
+pub(crate) fn weekday(day: i64) -> &'static str {
     WEEKDAYS[day.rem_euclid(7) as usize]
 }
 
@@ -524,7 +524,7 @@ pub struct ModelUsage {
 }
 
 /// Counts one request: its tokens and cost as OpenRouter reported them in `usage`.
-fn record_usage(conn: &mut SqliteConnection, model: &str, response: &Value, now: i64) -> DbResult<()> {
+pub(crate) fn record_usage(conn: &mut SqliteConnection, model: &str, response: &Value, now: i64) -> DbResult<()> {
     let Some(usage) = response.get("usage").filter(|u| u.is_object()) else {
         return Ok(());
     };

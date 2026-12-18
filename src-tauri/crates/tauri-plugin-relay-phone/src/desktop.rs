@@ -338,7 +338,7 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
-    pub async fn open_chat(&self, _app: &str, _thread_key: &str, _phone: &str) -> crate::Result<()> {
+    pub async fn open_chat(&self, _app: &str, _thread_key: &str, _phone: &str, _text: &str) -> crate::Result<()> {
         Ok(())
     }
 
@@ -382,7 +382,7 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
-    pub async fn open_email(&self, _email: &str) -> crate::Result<()> {
+    pub async fn open_email(&self, _email: &str, _subject: &str, _body: &str) -> crate::Result<()> {
         Ok(())
     }
 

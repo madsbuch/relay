@@ -169,9 +169,10 @@ impl<R: Runtime> RelayPhone<R> {
 
     /// Opens a chat in its app; `phone` (a 1:1 chat's number, or "") opens it directly
     /// when the chat isn't one Relay saw in a notification.
-    pub async fn open_chat(&self, app: &str, thread_key: &str, phone: &str) -> crate::Result<()> {
+    /// Opens a chat in its app; `text`, when given, is written in it (WhatsApp, by number).
+    pub async fn open_chat(&self, app: &str, thread_key: &str, phone: &str, text: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
-            .call("openChat", json!({ "app": app, "threadKey": thread_key, "phone": phone }))
+            .call("openChat", json!({ "app": app, "threadKey": thread_key, "phone": phone, "text": text }))
             .await?;
         Ok(())
     }
@@ -238,9 +239,10 @@ impl<R: Runtime> RelayPhone<R> {
         Ok(())
     }
 
-    pub async fn open_email(&self, email: &str) -> crate::Result<()> {
+    /// Opens the email app on a new email to `email`, with the subject and body when given.
+    pub async fn open_email(&self, email: &str, subject: &str, body: &str) -> crate::Result<()> {
         let _: serde_json::Value = self
-            .call("openEmail", json!({ "email": email }))
+            .call("openEmail", json!({ "email": email, "subject": subject, "body": body }))
             .await
             .unwrap_or_default();
         Ok(())

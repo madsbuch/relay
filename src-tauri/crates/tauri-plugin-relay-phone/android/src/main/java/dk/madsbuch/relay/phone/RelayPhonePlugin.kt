@@ -112,6 +112,8 @@ class OpenChatArgs {
     lateinit var threadKey: String
     /** A 1:1 chat's number, when Relay knows it from elsewhere (the WhatsApp link). */
     var phone: String = ""
+    /** A message to write in the chat, ready to send (WhatsApp by number only). */
+    var text: String = ""
 }
 
 @InvokeArg
@@ -170,6 +172,8 @@ class OpenDialerArgs {
 @InvokeArg
 class OpenEmailArgs {
     lateinit var email: String
+    var subject: String = ""
+    var body: String = ""
 }
 
 @TauriPlugin(
@@ -624,7 +628,7 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
     fun openChat(invoke: Invoke) {
         val args = invoke.parseArgs(OpenChatArgs::class.java)
         try {
-            ChatListener.open(activity, args.app, args.threadKey, args.phone)
+            ChatListener.open(activity, args.app, args.threadKey, args.phone, args.text)
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject(e.message ?: "Couldn't open the chat")
@@ -810,6 +814,15 @@ class RelayPhonePlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(OpenEmailArgs::class.java)
         try {
             val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(args.email)}"))
+            // Most mail apps read the extras; some only the mailto query, so both carry them.
+            if (args.subject.isNotEmpty() || args.body.isNotEmpty()) {
+                val query = listOf("subject" to args.subject, "body" to args.body)
+                    .filter { it.second.isNotEmpty() }
+                    .joinToString("&") { "${it.first}=${Uri.encode(it.second)}" }
+                intent.data = Uri.parse("mailto:${Uri.encode(args.email)}?$query")
+                if (args.subject.isNotEmpty()) intent.putExtra(Intent.EXTRA_SUBJECT, args.subject)
+                if (args.body.isNotEmpty()) intent.putExtra(Intent.EXTRA_TEXT, args.body)
+            }
             activity.startActivity(intent)
             invoke.resolve()
         } catch (e: Exception) {

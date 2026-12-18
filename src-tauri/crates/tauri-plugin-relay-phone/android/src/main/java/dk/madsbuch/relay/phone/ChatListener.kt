@@ -131,8 +131,10 @@ class ChatListener : NotificationListenerService() {
          * Opens the chat in its app: the notification's own tap action, a wa.me link (to
          * [phone], else the number Relay saw for the chat), or the app.
          */
-        fun open(context: Context, app: String, key: String, phone: String = "") {
-            live["$app:$key"]?.open?.let {
+        fun open(context: Context, app: String, key: String, phone: String = "", text: String = "") {
+            // With a message to write, the chat opens by its number (wa.me carries text; a
+            // notification's own intent doesn't).
+            if (text.isEmpty()) live["$app:$key"]?.open?.let {
                 try {
                     it.send()
                     return
@@ -147,7 +149,8 @@ class ChatListener : NotificationListenerService() {
                 else -> phone.filter { it.isDigit() }
             }
             if (app == "whatsapp" && digits.isNotEmpty()) {
-                val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
+                val query = if (text.isEmpty()) "" else "?text=${Uri.encode(text)}"
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits$query"))
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {

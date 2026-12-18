@@ -2177,3 +2177,145 @@ select {
 .settings-sheet {
   min-height: min(78%, 640px);
 }
+
+/* Mass text: one purpose, a message written for each person, sent one by one. */
+.page-title {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: center;
+}
+
+.mass-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mass-summary .person-info {
+  min-width: 0;
+}
+
+.mass-write {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mass-write .btn-primary {
+  padding: 12px 16px;
+  font-size: 14px;
+}
+
+.mass-write .btn-primary:disabled,
+.mass-draft-actions .btn-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mass-unreachable summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mass-unreachable-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.mass-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mass-draft.done {
+  opacity: 0.62;
+}
+
+.mass-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mass-draft-name {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.mass-draft-to {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mass-draft-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mass-draft-text.waiting {
+  color: var(--text-muted);
+}
+
+.mass-draft-text.failed {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.mass-draft-input {
+  font-size: 14px;
+  field-sizing: content;
+  max-height: 320px;
+}
+
+.mass-draft-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mass-draft-actions .link-btn {
+  margin-right: auto;
+}
+
+.mass-sent {
+  flex-shrink: 0;
+}
+
+.mass-write .btn-secondary {
+  padding: 11px 16px;
+  font-size: 13px;
+}
+
+.mass-write .btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

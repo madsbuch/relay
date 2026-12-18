@@ -4,6 +4,9 @@ port module Ports exposing
     , createReminder
     , deleteReminder
     , dismissReply
+    , draftMessages
+    , onDraft
+    , openWithMessage
     , loadConversations
     , loadSmsThread
     , markSmsRead
@@ -81,6 +84,25 @@ import Json.Encode as Encode
 
 
 port syncAndLoad : () -> Cmd msg
+
+
+{-| Has the operator's model write a mass text's messages, one per person:
+`{ batch, purpose, channel, people }`. A new batch drops what is left of the last one;
+the same batch adds to it. Each arrives on `onDraft`.
+-}
+port draftMessages : Encode.Value -> Cmd msg
+
+
+{-| One mass text message: `{ batch, lookup_key, text }` or `{ batch, lookup_key, error }`.
+-}
+port onDraft : (Encode.Value -> msg) -> Sub msg
+
+
+{-| Opens a message, written, in the app that sends it (WhatsApp, Signal, Messenger, email,
+or the SMS app); where the app can't take the text, it is copied to paste. Reports on
+`onSmsSent` under `requestKey`.
+-}
+port openWithMessage : Encode.Value -> Cmd msg
 
 
 port requestPermission : String -> Cmd msg

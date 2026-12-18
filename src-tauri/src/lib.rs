@@ -1,6 +1,7 @@
 mod agent;
 mod categories;
 mod db;
+mod drafts;
 mod models;
 mod replies;
 mod schema;
@@ -615,6 +616,7 @@ async fn open_chat(
     channel: String,
     thread_key: String,
     phone: Option<String>,
+    text: Option<String>,
 ) -> Result<(), String> {
     // A number given (a person's, from their page) opens the chat with that number.
     // A chat from the WhatsApp log opens by its number (Android has no notification of it).
@@ -639,7 +641,7 @@ async fn open_chat(
         String::new()
     };
     app.relay_phone()
-        .open_chat(&channel, &thread_key, &phone)
+        .open_chat(&channel, &thread_key, &phone, text.as_deref().unwrap_or(""))
         .await
         .map_err(|e| e.to_string())
 }
@@ -913,9 +915,14 @@ async fn open_dialer(app: AppHandle, phone: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn open_email(app: AppHandle, email: String) -> Result<(), String> {
+async fn open_email(
+    app: AppHandle,
+    email: String,
+    subject: Option<String>,
+    body: Option<String>,
+) -> Result<(), String> {
     app.relay_phone()
-        .open_email(&email)
+        .open_email(&email, subject.as_deref().unwrap_or(""), body.as_deref().unwrap_or(""))
         .await
         .map_err(|e| e.to_string())
 }
@@ -1048,6 +1055,28 @@ async fn operator_send(
     agent::converse(&backend, &operator, &state.conn, &model, clock, conversation_id, text).await
 }
 
+/// Writes one person's message of a mass text, with the operator's model and key.
+#[tauri::command]
+async fn draft_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lookup_key: String,
+    purpose: String,
+    channel: String,
+    now_ms: i64,
+    offset_minutes: i64,
+) -> Result<String, String> {
+    let (key, model) = {
+        let mut conn = lock_db(&state)?;
+        let settings = operator_settings_now(&mut conn)?;
+        (db::get_setting(&mut conn, agent::KEY_SETTING)?, settings.model)
+    };
+    let key = key.ok_or("Writing messages needs an OpenRouter API key. Add one in Settings → Operator.")?;
+    let backend = OperatorBackend { app, openrouter: agent::OpenRouter::new(key)? };
+    let clock = agent::Clock { now_ms, offset_minutes };
+    drafts::draft(&backend, &state.conn, &model, clock, &lookup_key, &purpose, &channel).await
+}
+
 #[tauri::command]
 async fn operator_undo(state: State<'_, AppState>, id: i32) -> Result<(), String> {
     agent::undo(&mut *lock_db(&state)?, id)
@@ -1147,6 +1176,7 @@ pub fn run() {
             operator_models,
             reset_operator_usage,
             operator_send,
+            draft_message,
             operator_undo,
             operator_conversations,
             operator_conversation,
