@@ -321,12 +321,13 @@ const DRAFTS_AT_ONCE = 3;
 let draftBatch = null;
 let draftQueue = [];
 let draftsRunning = 0;
-app.ports.draftMessages.subscribe(({ batch, purpose, channel, people }) => {
+// Each person's message is written for their own channel.
+app.ports.draftMessages.subscribe(({ batch, purpose, people }) => {
   if (batch !== draftBatch) {
     draftBatch = batch;
     draftQueue = [];
   }
-  for (const lookupKey of people) draftQueue.push({ batch, purpose, channel, lookupKey });
+  for (const { lookupKey, channel } of people) draftQueue.push({ batch, purpose, channel, lookupKey });
   pumpDrafts();
 });
 

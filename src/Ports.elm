@@ -86,8 +86,8 @@ import Json.Encode as Encode
 port syncAndLoad : () -> Cmd msg
 
 
-{-| Has the operator's model write a mass text's messages, one per person:
-`{ batch, purpose, channel, people }`. A new batch drops what is left of the last one;
+{-| Has the operator's model write a mass text's messages, one per person, each for its
+own channel: `{ batch, purpose, people: [{ lookupKey, channel }] }`. A new batch drops what is left of the last one;
 the same batch adds to it. Each arrives on `onDraft`.
 -}
 port draftMessages : Encode.Value -> Cmd msg

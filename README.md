@@ -102,9 +102,15 @@ The tools and the conversation loop are in `src-tauri/src/agent.rs`.
 
 People tab → **Mass text** (it starts from the tag you're filtering by). Pick one or more
 tags, say what the message should do ("wish them a merry Christmas", "invite them to my
-birthday on the 10th") and the channel, then **Write**. The operator's model writes one
-message for each person with any of the tags, a few at a time, each fitted to the person.
+birthday on the 10th"), then **Write**. The operator's model writes one message for each
+person with any of the tags, a few at a time, each fitted to the person and its channel.
 Nothing is sent by itself: each message has **Edit** and a send button, tapped one by one.
+
+Each message has its own channel, picked from those that can reach the person. It starts on
+the one you last wrote with them on, marked **last**: their latest one-to-one conversation
+in Messages (SMS, Signal, WhatsApp, Messenger), or a touchpoint logged on one of those, if
+later. Without either, it starts on the first that reaches them. Switching a message to
+another channel keeps its text and offers to write it again for that channel.
 
 How each channel sends:
 
@@ -115,8 +121,8 @@ How each channel sends:
 - **Email**: opens the mail app with subject and body; the model writes the subject as the
   first line, `Subject: …`.
 
-People who can't get messages on the channel (no number, not on Signal, no email…) are
-listed with the reason and not written for. Written messages stay while Relay runs, so the
+People no channel reaches (no number, no email…) are listed with the reason and not
+written for. Written messages stay while Relay runs, so the
 page can be closed and opened again. It uses the operator's key and model, and its cost
 counts in the operator's usage. What leaves the phone, per person: the purpose, the
 channel, and their name, company, job title, tags, the note on their contact card, when

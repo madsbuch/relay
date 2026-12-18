@@ -2319,3 +2319,36 @@ select {
   opacity: 0.4;
   cursor: default;
 }
+
+/* A message's channels; the one last written with them on is marked. */
+.mass-channels .chip {
+  padding: 5px 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip-last {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+}
+
+.chip.active .chip-last {
+  background: rgba(127, 127, 127, 0.28);
+  color: var(--accent-ink);
+}
+
+.chip:not(.active):has(.chip-last) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.mass-rewrite .link-btn {
+  font-size: 12px;
+}

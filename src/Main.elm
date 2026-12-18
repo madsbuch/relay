@@ -209,20 +209,24 @@ can be closed and opened again without losing what was written.
 type alias MassText =
     { tags : List String
     , purpose : String
-    , channel : String
 
     -- Who and what are open for changes (always, until something is written).
     , showSetup : Bool
 
-    -- The batch the drafts belong to (`draftMessages`), and the channel they were written for.
+    -- The batch the drafts belong to (`draftMessages`).
     , batch : Int
-    , writtenFor : String
     , drafts : List MassDraft
     }
 
 
+{-| One person's message, on its own channel: at first the one last written with them on.
+-}
 type alias MassDraft =
     { lookupKey : String
+    , channel : String
+
+    -- The channel it was written for: a text reads differently from an email.
+    , writtenFor : String
     , text : String
     , state : DraftState
     , editing : Bool
@@ -323,6 +327,9 @@ type alias Conversation =
       -- Waiting on your reply from then (they wrote last; see Rust `replies`), if it is.
     , replyDueAt : Maybe Int
     , replyDueLocal : Maybe Int
+
+    -- More than one other person: a group text or group chat.
+    , isGroup : Bool
     }
 
 
@@ -791,6 +798,7 @@ conversationDecoder =
         |> andMap (Decode.oneOf [ Decode.field "category_key" Decode.string, Decode.succeed "" ])
         |> andMap (Decode.oneOf [ Decode.field "reply_due_at" (Decode.nullable Decode.int), Decode.succeed Nothing ])
         |> andMap (Decode.oneOf [ Decode.field "reply_due_local" (Decode.nullable Decode.int), Decode.succeed Nothing ])
+        |> andMap (Decode.oneOf [ Decode.field "is_group" Decode.bool, Decode.succeed False ])
 
 
 signalStatusDecoder : Decoder SignalStatus
@@ -976,7 +984,7 @@ type Msg
     | OpenMassText (List String)
     | ToggleMassTag String
     | SetMassPurpose String
-    | SetMassChannel String
+    | SetDraftChannel String String
     | ToggleMassSetup
     | WriteMassTexts
     | DiscardMassTexts
@@ -2005,10 +2013,8 @@ update msg model =
                 fresh =
                     { tags = tags
                     , purpose = ""
-                    , channel = "sms"
                     , showSetup = True
                     , batch = 0
-                    , writtenFor = "sms"
                     , drafts = []
                     }
 
@@ -2045,8 +2051,8 @@ update msg model =
         SetMassPurpose purpose ->
             updateMass (\m -> { m | purpose = purpose }) model
 
-        SetMassChannel channel ->
-            updateMass (\m -> { m | channel = channel }) model
+        SetDraftChannel key channel ->
+            updateDraft key (\d -> { d | channel = channel }) model
 
         ToggleMassSetup ->
             updateMass (\m -> { m | showSetup = not m.showSetup }) model
@@ -2055,28 +2061,35 @@ update msg model =
             case model.massText of
                 Just mass ->
                     let
-                        keys =
-                            massReachable model mass |> List.map .lookupKey
+                        drafts =
+                            massReachable model mass
+                                |> List.filterMap
+                                    (\p ->
+                                        defaultChannel model p
+                                            |> Maybe.map
+                                                (\channel ->
+                                                    { lookupKey = p.lookupKey
+                                                    , channel = channel
+                                                    , writtenFor = channel
+                                                    , text = ""
+                                                    , state = DraftWriting
+                                                    , editing = False
+                                                    }
+                                                )
+                                    )
 
                         batch =
                             model.massBatches + 1
                     in
-                    if List.isEmpty keys || String.isEmpty (String.trim mass.purpose) || not model.operatorConfigured then
+                    if List.isEmpty drafts || String.isEmpty (String.trim mass.purpose) || not model.operatorConfigured then
                         ( model, Cmd.none )
 
                     else
                         ( { model
                             | massBatches = batch
-                            , massText =
-                                Just
-                                    { mass
-                                        | batch = batch
-                                        , writtenFor = mass.channel
-                                        , showSetup = False
-                                        , drafts = List.map (\k -> { lookupKey = k, text = "", state = DraftWriting, editing = False }) keys
-                                    }
+                            , massText = Just { mass | batch = batch, showSetup = False, drafts = drafts }
                           }
-                        , draftCmd batch mass.purpose mass.channel keys
+                        , draftCmd batch mass.purpose drafts
                         )
 
                 Nothing ->
@@ -2091,7 +2104,7 @@ update msg model =
                     in
                     -- A new, empty batch: what was still to be written is dropped.
                     ( { model | massBatches = batch, massText = Just { mass | drafts = [], batch = batch, showSetup = True } }
-                    , draftCmd batch "" "" []
+                    , draftCmd batch "" []
                     )
 
                 Nothing ->
@@ -2142,11 +2155,16 @@ update msg model =
         RewriteMassDraft key ->
             case model.massText of
                 Just mass ->
-                    let
-                        ( next, _ ) =
-                            updateDraft key (\d -> { d | state = DraftWriting, editing = False }) model
-                    in
-                    ( next, draftCmd mass.batch mass.purpose mass.writtenFor [ key ] )
+                    case findDraft key mass of
+                        Just draft ->
+                            let
+                                ( next, _ ) =
+                                    updateDraft key (\d -> { d | state = DraftWriting, editing = False, writtenFor = d.channel }) model
+                            in
+                            ( next, draftCmd mass.batch mass.purpose [ draft ] )
+
+                        Nothing ->
+                            ( model, Cmd.none )
 
                 Nothing ->
                     ( model, Cmd.none )
@@ -2154,11 +2172,11 @@ update msg model =
         SendMassDraft key ->
             case ( model.massText, findPerson key model.snapshot.people ) of
                 ( Just mass, Just person ) ->
-                    case ( findDraft key mass, massRoute model mass.channel person ) of
-                        ( Just draft, Ok route ) ->
+                    case findDraft key mass |> Maybe.map (\d -> ( d, massRoute model d.channel person )) of
+                        Just ( draft, Ok route ) ->
                             let
                                 ( subject, body ) =
-                                    massMessage mass.channel draft.text
+                                    massMessage draft.channel draft.text
                             in
                             case draft.state of
                                 DraftWritten ->
@@ -2253,14 +2271,17 @@ findDraft key mass =
     mass.drafts |> List.filter (\d -> d.lookupKey == key) |> List.head
 
 
-draftCmd : Int -> String -> String -> List String -> Cmd msg
-draftCmd batch purpose channel keys =
+draftCmd : Int -> String -> List MassDraft -> Cmd msg
+draftCmd batch purpose drafts =
     Ports.draftMessages
         (Encode.object
             [ ( "batch", Encode.int batch )
             , ( "purpose", Encode.string (String.trim purpose) )
-            , ( "channel", Encode.string channel )
-            , ( "people", Encode.list Encode.string keys )
+            , ( "people"
+              , Encode.list
+                    (\d -> Encode.object [ ( "lookupKey", Encode.string d.lookupKey ), ( "channel", Encode.string d.channel ) ])
+                    drafts
+              )
             ]
         )
 
@@ -2273,12 +2294,84 @@ massRecipients model mass =
         |> List.filter (\p -> List.any (\t -> List.member t mass.tags) p.tags)
 
 
-{-| The recipients who can get a message on the mass text's channel.
+{-| The recipients who can get a message on some channel.
 -}
 massReachable : Model -> MassText -> List Person
 massReachable model mass =
     massRecipients model mass
-        |> List.filter (\p -> isOk (massRoute model mass.channel p))
+        |> List.filter (\p -> not (List.isEmpty (reachableChannels model p)))
+
+
+{-| The channels a message can reach them on, in the order offered.
+-}
+reachableChannels : Model -> Person -> List String
+reachableChannels model person =
+    massChannels
+        |> List.map Tuple.first
+        |> List.filter (\channel -> isOk (massRoute model channel person))
+
+
+{-| The channel last written with them on: their latest conversation (one-to-one) in
+Messages, or a touch logged on a chat channel, whichever is later.
+-}
+lastWrittenChannel : Model -> Person -> Maybe String
+lastWrittenChannel model person =
+    let
+        isTheirs convo =
+            not convo.isGroup
+                && (case convo.channel of
+                        "signal" ->
+                            person.signalThread == Just convo.threadKey
+
+                        "sms" ->
+                            (personForAddress model.snapshot.people convo.address |> Maybe.map .lookupKey) == Just person.lookupKey
+
+                        _ ->
+                            (chatPerson model convo |> Maybe.map .lookupKey) == Just person.lookupKey
+                   )
+
+        fromConversations =
+            model.conversations
+                |> List.filter isTheirs
+                |> List.map (\c -> ( c.atLocal, c.channel ))
+
+        fromTouch =
+            case person.lastTouchLocal of
+                Just at ->
+                    if List.member person.lastTouchChannel [ "sms", "whatsapp", "signal", "messenger" ] then
+                        [ ( at, person.lastTouchChannel ) ]
+
+                    else
+                        []
+
+                Nothing ->
+                    []
+    in
+    (fromConversations ++ fromTouch)
+        |> List.sortBy (Tuple.first >> negate)
+        |> List.head
+        |> Maybe.map Tuple.second
+
+
+{-| The channel their message starts on: the last one written with them on, when it can
+reach them, else the first that can.
+-}
+defaultChannel : Model -> Person -> Maybe String
+defaultChannel model person =
+    let
+        reachable =
+            reachableChannels model person
+    in
+    case lastWrittenChannel model person of
+        Just last ->
+            if List.member last reachable then
+                Just last
+
+            else
+                List.head reachable
+
+        Nothing ->
+            List.head reachable
 
 
 isOk : Result e a -> Bool
@@ -2362,7 +2455,7 @@ massRoute model channel person =
             Err "Relay can't send on this channel."
 
 
-{-| Where it goes, as the row shows it.
+{-| Where it goes, as the row shows it: the number or address ("" for a chat).
 -}
 routeTarget : MassRoute -> String
 routeTarget route =
@@ -2377,10 +2470,10 @@ routeTarget route =
             phone
 
         SignalChat _ ->
-            "Signal"
+            ""
 
         MessengerChat _ ->
-            "Messenger"
+            ""
 
         EmailTo address ->
             address
@@ -4994,16 +5087,19 @@ viewMassText model mass =
         reachable =
             massReachable model mass
 
+        -- No channel can reach them.
         unreachable =
             recipients
-                |> List.filterMap
+                |> List.filter (\p -> List.isEmpty (reachableChannels model p))
+                |> List.map
                     (\p ->
-                        case massRoute model mass.channel p of
-                            Ok _ ->
-                                Nothing
+                        ( p
+                        , if List.isEmpty p.phones && List.isEmpty p.emails then
+                            "No phone number or email in Contacts."
 
-                            Err why ->
-                                Just ( p, why )
+                          else
+                            "No channel Relay can send on reaches them."
+                        )
                     )
 
         written =
@@ -5082,6 +5178,23 @@ viewMassText model mass =
 
                   else
                     p [ class "person-sub wrap" ] [ text (names recipients) ]
+                , if List.isEmpty unreachable then
+                    text ""
+
+                  else
+                    node "details"
+                        [ class "mass-unreachable" ]
+                        [ node "summary"
+                            []
+                            [ text (String.fromInt (List.length unreachable) ++ " of " ++ String.fromInt (List.length recipients) ++ " can't be reached") ]
+                        , div [ class "mass-unreachable-list" ]
+                            (List.map
+                                (\( person, why ) ->
+                                    p [ class "person-sub wrap" ] [ strong [] [ text person.displayName ], text (" · " ++ why) ]
+                                )
+                                unreachable
+                            )
+                        ]
                 , label [ class "field" ]
                     [ text "What should the message do?"
                     , textarea
@@ -5105,76 +5218,18 @@ viewMassText model mass =
                 , button [ class "btn-secondary btn-small", onClick ToggleMassSetup ] [ text "Change" ]
                 ]
 
-        channelChip ( key, name ) =
-            let
-                n =
-                    recipients |> List.filter (massRoute model key >> isOk) |> List.length
-            in
-            filterChip (name ++ " " ++ String.fromInt n) (mass.channel == key) (SetMassChannel key)
-
         howItSends =
-            case mass.channel of
-                "sms" ->
-                    if model.snapshot.permissions.canSend then
-                        "Relay sends each text when you tap Send."
+            "Each message goes on its own channel, at first the one you last wrote with them on (marked “last”). "
+                ++ (if model.snapshot.permissions.canSend then
+                        "SMS: Relay sends it. "
 
                     else
-                        "Each text opens in your SMS app, written, for you to send. Make Relay your SMS app to send from here."
-
-                "whatsapp" ->
-                    "Each chat opens in WhatsApp with the message written. Tap send there, then come back for the next."
-
-                "signal" ->
-                    "Signal can't take a written message from another app: Relay copies it and opens the chat, and you paste it."
-
-                "messenger" ->
-                    "Messenger can't take a written message from another app: Relay copies it and opens the chat, and you paste it."
-
-                _ ->
-                    "Each email opens in your mail app, subject and all, for you to send."
-
-        channelCard =
-            div [ class "card section" ]
-                [ div [ class "section-header" ]
-                    [ span [ class "section-label" ] [ text "Send on" ]
-                    , infoTip howItSends
-                    ]
-                , div [ class "chip-row chip-row-wrap" ] (List.map channelChip massChannels)
-                , if List.isEmpty unreachable || List.isEmpty mass.tags then
-                    text ""
-
-                  else
-                    node "details"
-                        [ class "mass-unreachable" ]
-                        [ node "summary"
-                            []
-                            [ text
-                                (String.fromInt (List.length unreachable)
-                                    ++ " of "
-                                    ++ String.fromInt (List.length recipients)
-                                    ++ " can't get "
-                                    ++ massChannelName mass.channel
-                                    ++ " messages"
-                                )
-                            ]
-                        , div [ class "mass-unreachable-list" ]
-                            (List.map
-                                (\( person, why ) ->
-                                    p [ class "person-sub wrap" ] [ strong [] [ text person.displayName ], text (" · " ++ why) ]
-                                )
-                                unreachable
-                            )
-                        ]
-                , if written && mass.writtenFor /= mass.channel then
-                    p [ class "person-sub wrap" ]
-                        [ text ("Written for " ++ massChannelName mass.writtenFor ++ ". Write them again to suit " ++ massChannelName mass.channel ++ ".") ]
-
-                  else
-                    text ""
-                ]
+                        "SMS: opens in your SMS app, written. "
+                   )
+                ++ "WhatsApp: opens the chat with the message written; tap send there. Signal and Messenger can't take a written message from another app: Relay copies it and opens the chat, and you paste it. Email: opens in your mail app, subject and all."
 
         writeButton =
-            if not written || mass.showSetup || mass.writtenFor /= mass.channel then
+            if not written || mass.showSetup then
                 div [ class "mass-write" ]
                     [ button
                         [ class
@@ -5218,7 +5273,10 @@ viewMassText model mass =
                             plural (List.length mass.drafts) "message"
                         )
                     ]
-                , span [ class "section-count" ] [ text (String.fromInt sent ++ " sent") ]
+                , div [ class "header-actions" ]
+                    [ span [ class "section-count" ] [ text (String.fromInt sent ++ " sent") ]
+                    , infoTip howItSends
+                    ]
                 ]
     in
     div [ class "shell" ]
@@ -5253,7 +5311,6 @@ viewMassText model mass =
 
                   else
                     summaryCard
-                , channelCard
                 , writeButton
                 , if written then
                     div [ class "section" ]
@@ -5267,13 +5324,49 @@ viewMassText model mass =
 
 
 viewMassDraft : Model -> MassText -> MassDraft -> Maybe (Html Msg)
-viewMassDraft model mass draft =
+viewMassDraft model _ draft =
     findPerson draft.lookupKey model.snapshot.people
         |> Maybe.map
             (\person ->
                 let
                     route =
-                        massRoute model mass.channel person
+                        massRoute model draft.channel person
+
+                    lastChannel =
+                        lastWrittenChannel model person
+
+                    channelChip channel =
+                        button
+                            [ classList [ ( "chip", True ), ( "active", channel == draft.channel ) ]
+                            , onClick (SetDraftChannel draft.lookupKey channel)
+                            , title
+                                (if lastChannel == Just channel then
+                                    "You last wrote with them on " ++ massChannelName channel
+
+                                 else
+                                    massChannelName channel
+                                )
+                            ]
+                            (text (massChannelName channel)
+                                :: (if lastChannel == Just channel then
+                                        [ span [ class "chip-last" ] [ text "last" ] ]
+
+                                    else
+                                        []
+                                   )
+                            )
+
+                    -- Written for another channel: an email has a subject, a text is short.
+                    rewriteHint =
+                        if draft.writtenFor /= draft.channel && draft.state /= DraftWriting && not draft.editing then
+                            p [ class "person-sub wrap mass-rewrite" ]
+                                [ text ("Written for " ++ massChannelName draft.writtenFor ++ ". ")
+                                , button [ class "link-btn", onClick (RewriteMassDraft draft.lookupKey) ]
+                                    [ text ("Write for " ++ massChannelName draft.channel) ]
+                                ]
+
+                        else
+                            text ""
 
                     sendButton labelText =
                         case route of
@@ -5382,7 +5475,9 @@ viewMassDraft model mass draft =
                                 text ""
                         , status
                         ]
+                    , div [ class "chip-row chip-row-wrap mass-channels" ] (List.map channelChip (reachableChannels model person))
                     , body
+                    , rewriteHint
                     , case route of
                         Err why ->
                             p [ class "person-sub wrap" ] [ text why ]
