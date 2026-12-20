@@ -429,9 +429,11 @@ fn messenger_status(messenger: State<'_, Messenger>) -> MessengerStatus {
 /// Opens Facebook's login page (Android), then reads Messenger with that session.
 #[tauri::command]
 async fn messenger_login(app: AppHandle, messenger: State<'_, Messenger>) -> Result<(), String> {
-    messenger.set_logging_in();
-    // Log in again from scratch when the old session failed.
+    // Log in again from scratch when the old session failed: otherwise the login page
+    // finds the dead session's cookies still in the WebView and hands them straight back.
+    // Read this before set_logging_in, which clears the error.
     let fresh = messenger.status().error.is_some();
+    messenger.set_logging_in();
     match app.relay_phone().facebook_login(fresh).await {
         Ok(cookies) => messenger.login(cookies).await,
         Err(e) => {

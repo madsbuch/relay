@@ -538,6 +538,9 @@ impl State {
                 shared.log(format!("new login for account {}", cookies.user_id()));
                 // A different account's log doesn't mix with this one.
                 if let Some(old) = shared.load_saved() {
+                    if old.cookies.get("xs") == cookies.get("xs") {
+                        shared.log("the login gave back the same session as before (Facebook wasn't logged into again)");
+                    }
                     if old.cookies.user_id() != cookies.user_id() {
                         let _ = shared.db(|c| index::clear(c));
                         self.e2ee.forget();
